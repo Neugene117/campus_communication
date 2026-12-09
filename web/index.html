@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Campus Connect</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+
+<div id="screen-login" class="screen login">
+  <section class="hero">
+    <div class="hero-text">
+      <div class="brand-line">
+        <svg class="logo" width="38" height="38" viewBox="0 0 24 24"><use href="#logo"/></svg>
+        <div><div class="brand-name hero-brand">Campus Connect</div><div class="brand-tag">OFFLINE CAMPUS COMMUNICATION</div></div>
+      </div>
+      <h1 class="hero-title">Stay connected.<br><span>Learn together.</span></h1>
+      <p class="hero-sub">Messages, calls, groups and internal email for students and lecturers, on your university's private network.</p>
+    </div>
+    <div class="hero-art"><img src="people.png" alt="Four students and lecturers talking: one on a phone, one at a computer"></div>
+    <div class="chips">
+      <span class="chip"><svg class="ic"><use href="#i-chat"/></svg>Messages</span>
+      <span class="chip"><svg class="ic"><use href="#i-video"/></svg>Voice &amp; video</span>
+      <span class="chip"><svg class="ic"><use href="#i-mail"/></svg>Email</span>
+      <span class="chip"><svg class="ic"><use href="#i-group"/></svg>Groups</span>
+    </div>
+  </section>
+
+  <section class="side-card">
+    <div class="login-card">
+      <form id="login-form" autocomplete="on" novalidate>
+        <div class="brand-line">
+          <svg class="logo" width="34" height="34" viewBox="0 0 24 24"><use href="#logo"/></svg>
+          <div><div class="brand-name">Campus Connect</div><div class="brand-tag">CAMPUS COMMUNICATION PORTAL</div></div>
+        </div>
+        <h1 class="welcome">Welcome back</h1>
+        <p class="lead">Sign in to chat, call and send email on campus.</p>
+        <div id="approved-banner" class="banner ok hidden"><svg class="ic"><use href="#i-check"/></svg>This computer has been approved. Sign in or create an account.</div>
+        <div class="field">
+          <label for="login-user">Username <b>*</b></label>
+          <input id="login-user" autocomplete="username" maxlength="60" placeholder="Enter your username">
+        </div>
+        <div class="field">
+          <label for="login-pass">Password <b>*</b></label>
+          <input id="login-pass" type="password" autocomplete="current-password" maxlength="200" placeholder="Enter your password">
+        </div>
+        <label class="check"><input type="checkbox" id="show-pass"> Show password</label>
+        <p class="form-error hidden" id="login-error"><svg class="ic"><use href="#i-alert"/></svg><span></span></p>
+        <button class="primary big" type="submit" id="login-button" disabled>Sign in <svg class="ic"><use href="#i-right"/></svg></button>
+        <div class="state" id="conn-line"><span class="dot"></span><span id="conn-text">Looking for the Campus Connect server…</span></div>
+        <p class="state-extra hidden" id="login-note"></p>
+        <div class="divider"><span>New to Campus Connect?</span></div>
+        <button type="button" class="outline big" id="show-register" disabled><svg class="ic"><use href="#i-user-plus"/></svg> Create an account</button>
+        <div class="foot"><svg class="ic green"><use href="#i-shield"/></svg>Private campus network · No internet required</div>
+        <div class="foot"><svg class="ic"><use href="#i-download"/></svg><a href="/install">Get the desktop app</a></div>
+      </form>
+
+      <form id="register-form" class="hidden" novalidate>
+        <button type="button" class="ghost back" id="show-login"><svg class="ic"><use href="#i-left"/></svg> Back to sign in</button>
+        <div class="title-row">
+          <div class="icon-tile"><svg class="ic"><use href="#i-user-plus"/></svg></div>
+          <div><h2>Create your account</h2><p class="lead">Students and lecturers join here.</p></div>
+        </div>
+        <div class="grid2">
+          <div class="field"><label for="reg-first">First Name <b>*</b></label><input id="reg-first" maxlength="50" autocomplete="given-name" placeholder="e.g. Eugene"></div>
+          <div class="field"><label for="reg-last">Last Name <b>*</b></label><input id="reg-last" maxlength="50" autocomplete="family-name" placeholder="e.g. Mugisha"></div>
+          <div class="field"><label for="reg-user">Username <b>*</b></label><input id="reg-user" maxlength="60" autocomplete="username" placeholder="e.g. eugene.m"><small>Letters, digits, . _ - only.</small></div>
+          <div class="field"><label for="reg-role">I am a <b>*</b></label><select id="reg-role"><option>Student</option><option>Lecturer</option></select><small>Your role on campus.</small></div>
+          <div class="field"><label for="reg-pass">Password <b>*</b></label><input id="reg-pass" type="password" maxlength="200" autocomplete="new-password" placeholder="At least 8 characters"><small>At least 8 characters.</small></div>
+          <div class="field"><label for="reg-pass2">Confirm Password <b>*</b></label><input id="reg-pass2" type="password" maxlength="200" autocomplete="new-password" placeholder="Repeat the password"><small>Repeat it to be sure.</small></div>
+        </div>
+        <p class="form-error hidden" id="register-error"><svg class="ic"><use href="#i-alert"/></svg><span></span></p>
+        <button class="primary big" type="submit" id="register-button" disabled><svg class="ic"><use href="#i-user-plus"/></svg> Create account</button>
+        <div class="foot"><svg class="ic"><use href="#i-info"/></svg>Administrator accounts cannot be created here.</div>
+      </form>
+    </div>
+  </section>
+</div>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <linearGradient id="logo-fill" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ef4444"/><stop offset="1" stop-color="#b91c1c"/></linearGradient>
+  </defs>
+  <symbol id="logo" viewBox="0 0 24 24">
+    <rect width="24" height="24" rx="4" fill="url(#logo-fill)"/>
+    <rect x="9.5" y="5" width="10" height="7.5" rx="2" fill="#fff" fill-opacity=".47"/>
+    <path d="M16 12 18.5 14.8 17.6 11.5z" fill="#fff" fill-opacity=".47"/>
+    <rect x="4.5" y="8.5" width="11.5" height="8.5" rx="2.2" fill="#fff"/>
+    <path d="M7 16.6 5.6 19.6 9.8 16.6z" fill="#fff"/>
+    <circle cx="7.95" cy="12.8" r=".75" fill="#dc2626"/><circle cx="10.55" cy="12.8" r=".75" fill="#dc2626"/><circle cx="13.15" cy="12.8" r=".75" fill="#dc2626"/>
+  </symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M6.5 4h11A2.5 2.5 0 0 1 20 6.5v8a2.5 2.5 0 0 1-2.5 2.5H11l-4.5 3.5V17A2.5 2.5 0 0 1 4 14.5v-8A2.5 2.5 0 0 1 6.5 4z"/><circle cx="8" cy="10.5" r=".25"/><circle cx="12" cy="10.5" r=".25"/><circle cx="16" cy="10.5" r=".25"/></symbol>
+  <symbol id="i-video" viewBox="0 0 24 24"><rect x="2" y="6" width="14" height="12" rx="2.5"/><path d="M16 10.5 22 7v10l-6-3.5z"/></symbol>
+  <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3.5 7 12 13l8.5-6"/></symbol>
+  <symbol id="i-group" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2"/><path d="M3 19.5c0-3.4 2.7-5.6 6-5.6s6 2.2 6 5.6"/><circle cx="17" cy="9" r="2.5"/><path d="M16.2 13.8c2.9 0 4.8 2 4.8 4.7"/></symbol>
+  <symbol id="i-right" viewBox="0 0 24 24"><path d="M4 12h16M14 6l6 6-6 6"/></symbol>
+  <symbol id="i-left" viewBox="0 0 24 24"><path d="M20 12H4M10 6l-6 6 6 6"/></symbol>
+  <symbol id="i-user-plus" viewBox="0 0 24 24"><circle cx="9.5" cy="7.5" r="4"/><path d="M1.5 20.5c0-4.4 3.6-7 8-7s8 2.6 8 7M19 8v6M16 11h6"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7.5 3v5.5c0 4.6-3.1 8.2-7.5 9.5-4.4-1.3-7.5-4.9-7.5-9.5V6z"/><path d="M15.5 9.5 11 14l-2.5-2.5"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5"/><circle cx="12" cy="7.8" r=".3"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.5V13"/><circle cx="12" cy="16.5" r=".3"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5 10 17.5 19.5 7"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3.5v11.5M7 10.5l5 5 5-5M4 19.5h16"/></symbol>
+</svg>
+
+<div id="screen-app" class="screen hidden">
+  <header class="top">
+    <div class="brand small-brand">◉ Campus Connect</div>
+    <span id="conn-state" class="conn ok">● Connected</span>
+    <div class="spacer"></div>
+    <span id="me-name" class="me"></span>
+    <button id="sound-toggle" class="secondary small" title="Sound for new messages"></button>
+    <button id="logout" class="secondary small">Sign out</button>
+  </header>
+  <div class="body">
+    <aside class="side">
+      <div class="tabs">
+        <button id="tab-chats" class="tab active">Chats</button>
+        <button id="tab-mail" class="tab">Email</button>
+      </div>
+      <div id="side-chats" class="side-pane">
+        <input id="search" class="search" placeholder="Search people and groups">
+        <div class="section-title">Groups <button id="new-group" class="link">+ New group</button></div>
+        <div id="group-list" class="list"></div>
+        <div class="section-title">People</div>
+        <div id="people-list" class="list"></div>
+      </div>
+      <div id="side-mail" class="side-pane hidden">
+        <div class="row">
+          <button id="compose" class="primary small">Write email</button>
+          <select id="mail-box"><option value="INBOX">Inbox</option><option value="SENT">Sent</option></select>
+        </div>
+        <div id="mail-list" class="list"></div>
+      </div>
+    </aside>
+    <main class="main">
+      <section id="chat-empty" class="empty">
+        <div>
+          <div class="big">💬</div>
+          <p>Select a person or group to start chatting.</p>
+          <p class="muted small" id="admin-note"></p>
+        </div>
+      </section>
+      <section id="chat" class="chat hidden">
+        <div class="chat-head">
+          <button id="back" class="secondary small mobile-only">←</button>
+          <div class="chat-who"><div id="chat-title" class="title"></div><div id="chat-sub" class="muted small"></div></div>
+          <div class="spacer"></div>
+          <button id="members" class="secondary small hidden">Members</button>
+          <button id="call-voice" class="secondary small" title="Voice call">📞 Voice</button>
+          <button id="call-video" class="secondary small" title="Video call">🎥 Video</button>
+        </div>
+        <div id="messages" class="messages"></div>
+        <form id="composer" class="composer">
+          <label class="photo-button" title="Send a photo">📷<input id="photo" type="file" accept="image/*" hidden></label>
+          <textarea id="text" rows="1" maxlength="4000" placeholder="Write a message…"></textarea>
+          <button class="primary" type="submit">Send</button>
+        </form>
+      </section>
+      <section id="mail-view" class="mail-view hidden"></section>
+    </main>
+  </div>
+</div>
+
+<div id="call" class="overlay hidden">
+  <div class="call-card">
+    <div id="call-name" class="title"></div>
+    <div id="call-status" class="call-status"></div>
+    <div id="call-detail" class="muted small"></div>
+    <div id="call-tiles" class="tiles"></div>
+    <div id="call-actions" class="actions"></div>
+  </div>
+</div>
+
+<div id="modal" class="overlay hidden"><div class="card modal-card" id="modal-body"></div></div>
+<div id="toasts"></div>
+<script src="app.js"></script>
+</body>
+</html>
