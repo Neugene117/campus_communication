@@ -49,7 +49,7 @@ final class DeviceRegistry {
     private final ExecutorService names = Executors.newFixedThreadPool(2, LanScanner.daemon("device-names"));
     private final LanScanner scanner = new LanScanner();
     private volatile boolean scanning;
-    private volatile long lastScan;
+    private volatile long lastScan, lastScanTook;
     private volatile String scanSummary = "The network has not been scanned yet.";
 
     DeviceRegistry(ClientDAO dao, Consumer<String[]> accessRequested, Consumer<String> scanFinished, Runnable devicesChanged) {
@@ -247,7 +247,8 @@ final class DeviceRegistry {
     }
 
     synchronized boolean scan(boolean force) {
-        if (scanning || (!force && System.currentTimeMillis() - lastScan < 60_000)) return false;
+        // Automatic scans wait at least a minute, and longer on big networks where one scan takes minutes.
+        if (scanning || (!force && System.currentTimeMillis() - lastScan < Math.max(60_000, 3 * lastScanTook))) return false;
         scanning = true;
         scanSummary = "Scanning the local network…";
         Thread t = new Thread(() -> {
@@ -272,6 +273,7 @@ final class DeviceRegistry {
                 scanSummary = "Network scan failed: " + e.getMessage();
             } finally {
                 lastScan = System.currentTimeMillis();
+                lastScanTook = lastScan - started;
                 scanning = false;
                 scanFinished.accept(scanSummary);
             }
@@ -279,6 +281,36 @@ final class DeviceRegistry {
         t.setDaemon(true);
         t.start();
         return true;
+    }
+
+    /**
+     * Looks for one computer by its IPv4 address (the search on the Admin page). A computer that answers is added to
+     * the list as "Detected", so it can be approved. Returns {found 1/0, ip, hostname, mac, explanation}.
+     */
+    String[] probe(String ip) {
+        if (!NetworkInfo.isIPv4(ip)) throw new IllegalArgumentException("Enter a complete IPv4 address, for example 192.168.1.25");
+        if (isServerAddress(ip)) return new String[]{"1", ip, NetworkInfo.hostName(), "", "This is the server computer."};
+        Seen known = seen.get(ip);
+        LanScanner.Found f = LanScanner.probe(ip);
+        long now = System.currentTimeMillis();
+        boolean app = known != null && now - known.appAt < 120_000;
+        if (f == null && !app) {
+            boolean local = false;
+            for (NetworkInfo.Lan lan : LanScanner.targets()) {
+                try {
+                    if (lan.contains(InetAddress.getByName(ip))) local = true;
+                } catch (UnknownHostException ignored) {
+                }
+            }
+            return new String[]{"0", ip, "", "", local
+                    ? "No computer answered at " + ip + ". It may be switched off, asleep, or its firewall blocks every request."
+                    : ip + " is not on this server's network (" + String.join(", ", LanScanner.describe(LanScanner.targets())) + "), and nothing answered there."};
+        }
+        Seen s = seen(ip);
+        s.networkAt = now;
+        if (f != null && !f.mac().isEmpty()) s.mac = f.mac();
+        if (f != null && !f.hostname().isEmpty() && s.hostname.isEmpty()) s.hostname = f.hostname();
+        return new String[]{"1", ip, s.hostname, s.mac, "Found a computer at " + ip + (s.hostname.isEmpty() ? "" : " (" + s.hostname + ")") + "."};
     }
 
     String[] scanState() {

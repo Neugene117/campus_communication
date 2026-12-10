@@ -9,11 +9,16 @@ import java.util.*;
 final class NameResponder {
     private static final int LLMNR_PORT = 5355, MDNS_PORT = 5353;
     private static final String LLMNR_GROUP = "224.0.0.252", MDNS_GROUP = "224.0.0.251";
+    private final Set<String> names;
     private final String name;
     private volatile boolean llmnr, mdns;
 
-    NameResponder(String name) {
-        this.name = name.toLowerCase(Locale.ROOT);
+    /** Answers every given name, for example "campus", "ines.ne" and "eugene.ne" (and name.local over mDNS). */
+    NameResponder(Collection<String> names) {
+        Set<String> n = new LinkedHashSet<>();
+        for (String s : names) if (s != null && !s.isBlank()) n.add(s.trim().toLowerCase(Locale.ROOT));
+        this.names = Set.copyOf(n);
+        this.name = String.join(", ", n);
     }
 
     boolean start() {
@@ -96,7 +101,8 @@ final class NameResponder {
         rawName.write(0);
         int type = in.readUnsignedShort(), qclass = in.readUnsignedShort() & 0x7fff;
         if (qclass != 1) return;
-        boolean ours = multicastDns ? labels.equals(List.of(name, "local")) : labels.equals(List.of(name));
+        String asked = String.join(".", labels);
+        boolean ours = multicastDns ? asked.endsWith(".local") && names.contains(asked.substring(0, asked.length() - 6)) : names.contains(asked);
         if (!ours) return;
         boolean wantsAddress = type == 1 || type == 255;
         if (!wantsAddress && (multicastDns || type != 28)) return;
@@ -134,7 +140,7 @@ final class NameResponder {
         socket.send(new DatagramPacket(reply, reply.length, packet.getAddress(), packet.getPort()));
     }
 
-    private static Inet4Address addressFor(InetAddress asker) {
+    static Inet4Address addressFor(InetAddress asker) {
         Inet4Address fallback = null;
         for (NetworkInfo.Lan lan : NetworkInfo.lans()) {
             if (lan.contains(asker)) return lan.address();

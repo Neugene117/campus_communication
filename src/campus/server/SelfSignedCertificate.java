@@ -25,7 +25,7 @@ final class SelfSignedCertificate {
                 if (ks.isKeyEntry(ALIAS)) {
                     X509Certificate c = (X509Certificate) ks.getCertificate(ALIAS);
                     c.checkValidity(new Date(System.currentTimeMillis() + 30L * 86_400_000L));
-                    return ks;
+                    if (coversNames(c, names)) return ks;
                 }
             } catch (CertificateExpiredException | CertificateNotYetValidException e) {
             }
@@ -41,6 +41,19 @@ final class SelfSignedCertificate {
             ks.store(out, PASSWORD);
         }
         return ks;
+    }
+
+    /** True when every name (for example a newly configured ines.ne) is in the certificate; otherwise a new one is made. */
+    private static boolean coversNames(X509Certificate c, List<String> names) {
+        try {
+            Set<String> inside = new HashSet<>();
+            Collection<List<?>> alt = c.getSubjectAlternativeNames();
+            if (alt != null) for (List<?> entry : alt) if (entry.size() > 1 && Integer.valueOf(2).equals(entry.get(0))) inside.add(String.valueOf(entry.get(1)).toLowerCase(Locale.ROOT));
+            for (String n : names) if (!n.isBlank() && !inside.contains(n.toLowerCase(Locale.ROOT))) return false;
+            return true;
+        } catch (CertificateParsingException e) {
+            return true;
+        }
     }
 
     private static X509Certificate create(KeyPair keys, List<String> names, List<String> addresses) throws GeneralSecurityException {

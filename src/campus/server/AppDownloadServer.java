@@ -10,6 +10,8 @@ import java.util.concurrent.Executors;
 
 final class AppDownloadServer {
     static volatile String webApp = "";
+    /** Plain-HTTP port of the browser version (0 = none); the page links to it with the address the visitor used. */
+    static volatile int webHttpPort;
     static final String SETUP = "CampusConnect-Setup.exe";
 
     record Reply(int code, String type, String disposition, byte[] body, Path file) {
@@ -43,7 +45,8 @@ final class AppDownloadServer {
                 e.sendResponseHeaders(405, -1);
                 return;
             }
-            Reply r = reply(e.getRemoteAddress().getAddress(), e.getRequestURI().getPath(), e.getLocalAddress().getAddress().getHostAddress());
+            String localIp = e.getLocalAddress().getAddress().getHostAddress();
+            Reply r = reply(e.getRemoteAddress().getAddress(), e.getRequestURI().getPath(), localIp, browserLink(localIp));
             if (r.type() != null) e.getResponseHeaders().set("Content-Type", r.type());
             if (r.disposition() != null) e.getResponseHeaders().set("Content-Disposition", r.disposition());
             e.getResponseHeaders().set("Cache-Control", r.type() != null && r.type().startsWith("image/") ? "max-age=3600" : "no-store");
@@ -62,7 +65,18 @@ final class AppDownloadServer {
         }
     }
 
-    Reply reply(InetAddress from, String path, String localIp) throws IOException {
+    private static String browserLink(String localIp) {
+        int port = webHttpPort;
+        if (port <= 0 || localIp.contains(":")) return webApp;
+        return "http://" + localIp + (port == 80 ? "" : ":" + port) + "/";
+    }
+
+    /**
+     * The answer for one request. Any computer that is not blocked may download the app: installing it does not give
+     * access, because the installed app still waits for the administrator's approval before anyone can sign in.
+     * A download from a new computer also sends the administrator its access request.
+     */
+    Reply reply(InetAddress from, String path, String localIp, String browserLink) throws IOException {
         DeviceRegistry.Peer peer = DeviceRegistry.Peer.of(from);
         String ip = from.getHostAddress(), status = devices.status(peer);
         boolean allowed = devices.permitted(peer), blocked = status.equals(DeviceRegistry.BLOCKED);
@@ -78,26 +92,23 @@ final class AppDownloadServer {
                 return new Reply(200, "application/json", null, ("{\"status\":\"" + state + "\",\"ip\":\"" + ip + "\"}").getBytes(StandardCharsets.UTF_8), null);
             }
             case "/" + SETUP, "/CampusConnect.jar" -> {
-                if (blocked) return Reply.html(403, page("bad", ip, false));
-                if (!allowed) {
-                    devices.noteApp(peer);
-                    return Reply.html(403, page("wait", ip, false));
-                }
+                if (blocked) return Reply.html(403, page("bad", ip, false, browserLink));
+                if (!allowed) devices.noteApp(peer);
                 if (path.equals("/CampusConnect.jar")) {
                     byte[] jar = ClientPackage.jar(localIp, tcpPort);
                     return new Reply(200, "application/java-archive", "attachment; filename=\"CampusConnect.jar\"", jar, null);
                 }
                 Path setup = setupFile();
-                if (setup == null) return Reply.html(404, page("missing", ip, true));
+                if (setup == null) return Reply.html(404, page("missing", ip, true, browserLink));
                 return new Reply(200, "application/vnd.microsoft.portable-executable", "attachment; filename=\"" + SETUP + "\"", null, setup);
             }
             case "/" -> {
-                if (blocked) return Reply.html(403, page("bad", ip, false));
+                if (blocked) return Reply.html(403, page("bad", ip, false, browserLink));
                 if (!allowed) {
                     devices.noteApp(peer);
-                    return Reply.html(200, page("wait", ip, false));
+                    return Reply.html(200, page("wait", ip, true, browserLink));
                 }
-                return Reply.html(200, page("ok", ip, true));
+                return Reply.html(200, page("ok", ip, true, browserLink));
             }
             default -> {
                 return new Reply(404, null, null, null, null);
@@ -120,7 +131,7 @@ final class AppDownloadServer {
         return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
     }
 
-    private static String page(String state, String ip, boolean allowed) throws IOException {
+    private static String page(String state, String ip, boolean allowed, String browserLink) throws IOException {
         Path setup = setupFile();
         String size = setup == null ? "" : " (" + Math.max(1, Math.round(Files.size(setup) / 1048576.0)) + " MB)";
         String box, action, steps;
@@ -128,15 +139,16 @@ final class AppDownloadServer {
             case "ok" -> box = status("ok", "check", "This computer is approved", "This computer (" + ip + ") can download Campus Connect now.");
             case "bad" -> box = status("bad", "block", "This computer is blocked by the administrator", "This computer (" + ip + ") cannot download Campus Connect. Ask the administrator to unblock it.");
             case "missing" -> box = status("wait", "alert", "The installer is not ready yet", "The administrator runs build-client-package.ps1 once on the server computer. Until then, use the browser version or the file for computers that have Java.");
-            default -> box = status("wait", "clock", "Waiting for administrator approval",
-                    "This computer (" + ip + ") has asked the administrator for access. The download unlocks on this page by itself as soon as the administrator approves it: keep this page open.");
+            default -> box = status("wait", "clock", "Download now; sign-in opens after approval",
+                    "This computer (" + ip + ") has asked the administrator for access. Install Campus Connect now: it waits in the background and opens the sign-in window by itself as soon as the administrator approves this computer.");
         }
         if (allowed && setup != null) {
             action = "<a class=\"btn primary\" href=\"/" + SETUP + "\" download>" + icon("download") + "Download Campus Connect" + size + "</a>";
             steps = "<ol class=\"steps\">"
                     + "<li><b>Open the downloaded " + SETUP + ".</b> Nothing else is needed: Java is included.</li>"
                     + "<li><b>If Windows shows <i>Windows protected your PC</i></b>, click <b>More info</b> and then <b>Run anyway</b>. The program comes from your own campus server, not from the internet.</li>"
-                    + "<li><b>Sign in, or click <i>Create an account</i>.</b> Campus Connect starts with Windows and finds the server by itself, even after its IP address changes.</li>"
+                    + (state.equals("ok") ? "<li><b>Campus Connect installs itself and opens.</b> Sign in, or click <i>Create an account</i>. It starts with Windows and finds the server by itself, even after its IP address changes.</li>"
+                    : "<li><b>Campus Connect installs itself and opens.</b> Until the administrator approves this computer it shows <i>Waiting for administrator approval</i>; then the sign-in window opens by itself.</li>")
                     + "</ol>"
                     + "<p class=\"alt\">Computers that already have Java 17 or newer can also use <a href=\"/CampusConnect.jar\">CampusConnect.jar</a>.</p>";
         } else if (allowed) {
@@ -154,14 +166,14 @@ final class AppDownloadServer {
                     + "<li><b>Install Campus Connect</b> and sign in, or create an account.</li>"
                     + "</ol>";
         }
-        String browser = webApp.isEmpty() || state.equals("bad") ? "" : "<div class=\"divider\"><span>Prefer the browser?</span></div>"
-                + "<a class=\"btn outline\" href=\"" + esc(webApp) + "\">" + icon("globe") + "Open Campus Connect in this browser</a>";
-        String poll = allowed ? "" : "<script>(function(){var s='" + (state.equals("bad") ? "BLOCKED" : "PENDING") + "';"
+        String browser = browserLink == null || browserLink.isEmpty() || state.equals("bad") ? "" : "<div class=\"divider\"><span>Prefer the browser?</span></div>"
+                + "<a class=\"btn outline\" href=\"" + esc(browserLink) + "\">" + icon("globe") + "Open Campus Connect in this browser</a>";
+        String poll = state.equals("ok") || state.equals("missing") ? "" : "<script>(function(){var s='" + (state.equals("bad") ? "BLOCKED" : "PENDING") + "';"
                 + "setInterval(function(){fetch('/status',{cache:'no-store'}).then(function(r){return r.json();}).then(function(d){if(d.status!==s)location.reload();}).catch(function(){});},"
                 + (state.equals("bad") ? "10000" : "3000") + ");})();</script>";
         return TEMPLATE.replace("{{BOX}}", box).replace("{{ACTION}}", action).replace("{{STEPS}}", steps)
                 .replace("{{BROWSER}}", browser).replace("{{POLL}}", poll)
-                .replace("{{TITLE}}", allowed ? "Download Campus Connect" : state.equals("bad") ? "Access blocked" : "Waiting for approval");
+                .replace("{{TITLE}}", state.equals("bad") ? "Access blocked" : "Download Campus Connect");
     }
 
     private static String status(String kind, String icon, String title, String text) {

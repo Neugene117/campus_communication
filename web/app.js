@@ -38,15 +38,29 @@ function decode(buf) {
   return { type, id, rows, fields: rows[0] || [] };
 }
 
+// The ID is kept in a cookie as well: cookies are shared by http:// and https:// on the same address, so a browser
+// approved once stays approved when it switches to the secure address for calls.
 function browserId() {
-  let id = localStorage.getItem('campus.browserId');
-  if (!/^[0-9a-f-]{36}$/i.test(id || '')) {
+  const valid = v => /^[0-9a-f-]{36}$/i.test(v || '');
+  const cookie = (document.cookie.match(/(?:^|;\s*)campus_browser=([0-9a-fA-F-]{36})/) || [])[1];
+  let id = valid(cookie) ? cookie : localStorage.getItem('campus.browserId');
+  if (!valid(id)) {
     id = crypto.randomUUID ? crypto.randomUUID()
       : ([1e7] + -1e3 + -4e3 + -8e3 + -1e11).replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16));
-    localStorage.setItem('campus.browserId', id);
   }
+  localStorage.setItem('campus.browserId', id);
+  if (cookie !== id) document.cookie = 'campus_browser=' + id + '; max-age=315360000; path=/; SameSite=Lax';
   return id;
 }
+
+// Plain http:// opens sign-in at once (no certificate warning); browsers allow the microphone and camera only on
+// https://, so calls offer the secure address of the same server.
+const web = { https: 443 };
+fetch('/net.json', { cache: 'no-store' }).then(r => r.json()).then(d => { if (d.https > 0) web.https = d.https; }).catch(() => {});
+function secureAddress() {
+  return 'https://' + location.hostname + (web.https === 443 ? '' : ':' + web.https) + location.pathname;
+}
+function mediaAllowed() { return window.isSecureContext && navigator.mediaDevices && navigator.mediaDevices.getUserMedia; }
 
 const conn = {
   ws: null, next: 1, waiting: new Map(), online: false,
@@ -55,7 +69,7 @@ const conn = {
       let settled = false;
       const done = (ok, value) => { if (!settled) { settled = true; (ok ? resolve : reject)(value); } };
       let ws;
-      try { ws = new WebSocket(`wss://${location.host}/ws`); } catch (e) { done(false, { offline: true }); return; }
+      try { ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`); } catch (e) { done(false, { offline: true }); return; }
       ws.binaryType = 'arraybuffer';
       this.ws = ws;
       const timer = setTimeout(() => { done(false, { offline: true }); ws.close(); }, 8000);
@@ -683,6 +697,7 @@ const calls = {
     if (this.mode !== 'VIDEO') $('call-tiles').append(el('div', { class: 'ringing', style: 'animation:none' }, initial(this.name)));
     this.controls();
     this.watchdog = setInterval(() => { const now = Date.now(); for (const [who, t] of this.frames) if (now - t > 3000) this.removeTile(who); }, 1000);
+    if (!mediaAllowed()) { this.insecure(); return; }
     try {
       const ctx = sound.context();
       this.mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
@@ -748,7 +763,14 @@ const calls = {
     this.frames.delete(String(who));
   },
 
+  insecure() {
+    $('call-detail').replaceChildren('You can hear the others. To use your microphone and camera, open the secure address ',
+      el('a', { href: secureAddress(), target: '_blank', rel: 'noopener' }, secureAddress()),
+      ' (first time: click Advanced, then Continue) and sign in there.');
+  },
+
   async toggleCamera(button) {
+    if (!this.cam && !mediaAllowed()) { this.insecure(); return; }
     if (this.cam) { this.stopCamera(true); button.textContent = 'Start camera'; $('call-detail').textContent = 'Camera off'; return; }
     try {
       this.cam = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 320 }, height: { ideal: 240 } }, audio: false });

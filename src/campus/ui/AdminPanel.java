@@ -1,6 +1,8 @@
 package campus.ui;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
 import javax.swing.table.*;
 import java.awt.*;
 import java.awt.event.*;
@@ -20,13 +22,17 @@ public class AdminPanel extends JPanel {
     private final JLabel scanStatus=Theme.label(" ",12,Theme.MUTED,false);
     private final Theme.Segmented filter=new Theme.Segmented(FILTERS);
     private final JButton scan=Theme.button("Scan network","radar",Theme.Style.PRIMARY);
+    private final JTextField search=new Theme.HintField("Search by IP address, e.g. 192.168.1.25");
+    private final JButton find=Theme.button("Find on network","search",Theme.Style.SECONDARY);
+    private final JLabel searchNote=Theme.label(" ",12,Theme.MUTED,false);
+    private String probed="";
     private final StatCard requestsCard=new StatCard("Access requests","clock",Theme.AMBER,Theme.AMBER_SOFT,1),
             approvedCard=new StatCard("Approved","shieldCheck",Theme.GREEN,Theme.GREEN_SOFT,2),
             blockedCard=new StatCard("Blocked","ban",Theme.RED,Theme.RED_SOFT,3),
             detectedCard=new StatCard("Detected on network","wifi",Theme.BLUE,Theme.BLUE_SOFT,4);
     private final javax.swing.Timer poll=new javax.swing.Timer(4000,e->{load();if(System.currentTimeMillis()-this.lastAutoScan>60_000)scan(false);});
     private long lastAutoScan;
-    private String serverAddresses,downloadPort="",webAddress="";
+    private String serverAddresses,downloadPort="",webAddress="",loginAddress="",downloadAddress="",httpPort="";
     private List<String[]> rows=List.of();
     private boolean loading;
     private record Data(List<String[]> state,List<String[]> devices,String error){}
@@ -85,7 +91,32 @@ public class AdminPanel extends JPanel {
         add.setToolTipText("Approve a computer by its IPv4 address");
         for(JButton b:new JButton[]{approve,block,remove,rename,add})buttons.add(b);
         bar.add(buttons,BorderLayout.EAST);
-        card.add(bar,BorderLayout.NORTH);
+        JPanel head=Theme.transparent(null);
+        head.setLayout(new BoxLayout(head,BoxLayout.Y_AXIS));
+        bar.setAlignmentX(0);
+        head.add(bar);
+        head.add(Box.createVerticalStrut(12));
+        JPanel searchRow=Theme.transparent(new BorderLayout(10,0));
+        Theme.field(search);
+        search.setToolTipText("Type an IP address, or part of one (for example 192.168.1.), to show only matching computers");
+        search.setPreferredSize(new Dimension(360,40));
+        find.setToolTipText("Look for a computer at this IP address, also one the network scan missed");
+        find.setEnabled(false);
+        JPanel searchBox=Theme.transparent(new FlowLayout(FlowLayout.LEFT,0,0));
+        searchBox.add(search);
+        searchBox.add(Box.createHorizontalStrut(10));
+        searchBox.add(find);
+        searchRow.add(searchBox,BorderLayout.WEST);
+        JPanel noteBox=Theme.transparent(new GridBagLayout());
+        GridBagConstraints ng=new GridBagConstraints();
+        ng.anchor=GridBagConstraints.WEST;
+        ng.weightx=1;
+        ng.fill=GridBagConstraints.HORIZONTAL;
+        noteBox.add(searchNote,ng);
+        searchRow.add(noteBox,BorderLayout.CENTER);
+        searchRow.setAlignmentX(0);
+        head.add(searchRow);
+        card.add(head,BorderLayout.NORTH);
         Theme.table(table);
         table.setRowHeight(50);
         table.setSelectionMode(ListSelectionModel.MULTIPLE_INTERVAL_SELECTION);
@@ -132,6 +163,46 @@ public class AdminPanel extends JPanel {
         remove.addActionListener(e->change("DEVICE_REMOVE","Remove","Removed computers are disconnected. If they run Campus Connect again they will ask for access again."));
         rename.addActionListener(e->rename());
         add.addActionListener(e->addAddress());
+        search.getDocument().addDocumentListener(new DocumentListener(){
+            public void insertUpdate(DocumentEvent e){searched();}
+            public void removeUpdate(DocumentEvent e){searched();}
+            public void changedUpdate(DocumentEvent e){searched();}
+        });
+        search.addActionListener(e->{if(find.isEnabled())find();});
+        search.addKeyListener(new KeyAdapter(){@Override public void keyPressed(KeyEvent e){if(e.getKeyCode()==KeyEvent.VK_ESCAPE)search.setText("");}});
+        find.addActionListener(e->find());
+    }
+    private String query(){return search.getText().trim();}
+    private static boolean ipv4(String a){return a.matches("(25[0-5]|2[0-4]\\d|1?\\d?\\d)(\\.(25[0-5]|2[0-4]\\d|1?\\d?\\d)){3}");}
+    private void searched(){
+        if(!query().equals(probed))probed="";
+        draw();
+    }
+    /** Asks the server to look for a computer at the typed IP address; one that answers is added to the list. */
+    private void find(){
+        String ip=query();
+        if(!ipv4(ip)){note("Type a complete IPv4 address, for example 192.168.1.25, then click Find on network.",Theme.AMBER);return;}
+        find.setEnabled(false);
+        find.setText("Searching…");
+        note("Looking for a computer at "+ip+"…",Theme.MUTED);
+        app.job(()->app.client.request("DEVICE_PROBE",ip),v->{
+            find.setText("Find on network");
+            String[] r=v.isEmpty()?new String[0]:v.get(0);
+            probed=ip;
+            if(r.length>=5&&r[0].equals("1")){
+                if(filter.selected()!=0)filter.select(0);
+                note(r[4]+(r[2].isEmpty()?"":"  Name: "+r[2]+".")+(r[3].isEmpty()?"":"  MAC: "+r[3]+".")+"  Click Add to give it access.",Theme.GREEN);
+            }
+            else note((r.length>=5?r[4]:"No computer answered at "+ip+".")+"  You can still approve this address with Add by IP.",Theme.RED);
+            load();
+        });
+    }
+    private void note(String text,Color color){searchNote.setText(text);searchNote.setForeground(color);searchNote.setToolTipText(text);}
+    private boolean matches(String[] r,String q){
+        if(q.isEmpty())return true;
+        String l=q.toLowerCase(Locale.ROOT);
+        if(r[1].contains(q))return true;
+        return !l.matches("[0-9.]+")&&(name(r).toLowerCase(Locale.ROOT).contains(l)||r[4].toLowerCase(Locale.ROOT).contains(l)||r[5].toLowerCase(Locale.ROOT).contains(l));
     }
     void setActive(boolean on){if(on){if(!poll.isRunning())poll.start();load();scan(false);}else poll.stop();}
     void scan(boolean force){lastAutoScan=System.currentTimeMillis();scan.setEnabled(false);app.job(()->app.client.request("SCAN",force?"force":"auto"),v->{scan.setEnabled(true);if(v.isEmpty()||v.get(0).length==0)return;if(v.get(0)[0].equals("STARTED"))scanStatus.setText("Scanning the local network… results appear automatically.");load();});}
@@ -142,12 +213,20 @@ public class AdminPanel extends JPanel {
     private void show(Data d){
         if(!d.state.isEmpty()&&d.state.get(0).length>=5){String[] s=d.state.get(0);
             webAddress=s.length>6?s[6]:"";
+            loginAddress=s.length>7?s[7]:"";
+            downloadAddress=s.length>8?s[8]:"";
+            httpPort=s.length>9?s[9]:"";
             downloadPort=s.length>5?s[5]:"";
             serverAddresses=serverAddresses==null?s[2]:serverAddresses;
             String installAt=installAddress();
             server.setText("This computer is the server  ·  "+(s[2].isEmpty()?"no network connection":s[2])+"  ·  port "+s[3]);
-            install.setText(installAt.isEmpty()&&webAddress.isEmpty()?"Client computers find this server automatically.":
+            String ipWeb=ipWebAddress();
+            if(!loginAddress.isEmpty()||!downloadAddress.isEmpty())
+                install.setText("Client computers:  sign in at  "+(loginAddress.isEmpty()?ipWeb:loginAddress)+"   ·   desktop app at  "+(downloadAddress.isEmpty()?installAt:downloadAddress)
+                    +(ipWeb.isEmpty()?"":"   ·   without the names:  "+ipWeb+"  and  "+ipWeb+"/download"));
+            else install.setText(installAt.isEmpty()&&webAddress.isEmpty()?"Client computers find this server automatically.":
                 "Client computers install Campus Connect once from  "+(installAt.isEmpty()?"—":installAt)+(webAddress.isEmpty()?"":"   ·   browser version:  "+webAddress));
+            install.setToolTipText(install.getText());
             scanStatus.setText((s[0].equals("1")&&!s[1].startsWith("Scanning")?"Scanning…  ":"")+s[1]+(s[4].isEmpty()?"":"  (last scan "+s[4]+")"));
             scan.setEnabled(!s[0].equals("1"));
             scan.setText(s[0].equals("1")?"Scanning…":"Scan network");
@@ -160,13 +239,21 @@ public class AdminPanel extends JPanel {
         int f=filter.selected();
         model.setRowCount(0);
         keys.clear();
+        String q=query();
         for(String[] r:rows){
             String st=r[3];
             if(f==1&&!st.equals("PENDING")||f==2&&!(st.equals("APPROVED")||st.equals("SERVER"))||f==3&&!st.equals("BLOCKED")||f==4&&!st.equals("DETECTED"))continue;
+            if(!matches(r,q))continue;
             keys.add(r[0]);
             model.addRow(new Object[]{label(st),name(r),r[1].isEmpty()?"—":r[1],action(st),r[4].isEmpty()?"—":r[4],r[5].isEmpty()?"—":r[5],r[6].equals("1")?"Running":"—",r[7].isEmpty()?"—":r[7],r[8].isEmpty()?"—":r[8]});
         }
         for(int i=0;i<keys.size();i++)if(selected.contains(keys.get(i)))table.addRowSelectionInterval(i,i);
+        find.setEnabled(ipv4(q)&&!find.getText().startsWith("Searching"));
+        if(!q.equals(probed)||probed.isEmpty()){
+            if(q.isEmpty())note(" ",Theme.MUTED);
+            else if(keys.isEmpty())note(ipv4(q)?"No computer with this IP address in the list. Click Find on network to look for it.":"No computer matches \""+q+"\""+(f==0?".":" in this filter."),Theme.AMBER);
+            else note(keys.size()+" computer"+(keys.size()==1?"":"s")+" match"+(keys.size()==1?"es":"")+" \""+q+"\""+(ipv4(q)?".":". Type the full address to look for a computer the scan missed."),Theme.MUTED);
+        }
         long requests=count("PENDING");
         requestsCard.set(requests,requests==0?"Nobody is waiting":"Waiting for your approval");
         approvedCard.set(count("APPROVED"),"Can use Campus Connect");
@@ -195,7 +282,7 @@ public class AdminPanel extends JPanel {
                 Dialogs.success(this,"Computer approved",names(notRunning)+" "+(notRunning.size()==1?"is":"are")+" approved.\n\n"
                     +"Campus Connect is not installed or not running on "+one+" yet, so no window can open there now.\n\n"
                     +(installAt.isEmpty()?"Copy Campus Connect to it once (for example on a USB stick) and start it.\n"
-                        :"Do this once on "+one+": open  "+installAt+"  in a web browser and click Install Campus Connect "
+                        :"Do this once on "+one+": open  "+installAt+"  in a web browser and click Download Campus Connect "
                             +"(one file; Java and everything else is included, no internet needed).\n")
                     +"From then on Campus Connect starts with Windows, finds this server by itself (even after a network change), "
                     +"and opens its sign-in window automatically as soon as a computer is approved."
@@ -203,7 +290,16 @@ public class AdminPanel extends JPanel {
             }
         });
     }
+    /** The browser version at the server's IP address, which works without the names (no DNS needed). */
+    private String ipWebAddress(){
+        String first=serverAddresses==null||serverAddresses.isEmpty()?"":serverAddresses.split(",")[0].trim();
+        if(first.isEmpty()||httpPort.isEmpty())return "";
+        return "http://"+first+(httpPort.equals("80")?"":":"+httpPort);
+    }
     private String installAddress(){
+        if(!downloadAddress.isEmpty())return downloadAddress;
+        String ipWeb=ipWebAddress();
+        if(!ipWeb.isEmpty())return ipWeb+"/download";
         if(downloadPort.isEmpty())return "";
         if(webAddress.startsWith("http://"))return webAddress+"/install";
         String first=serverAddresses==null||serverAddresses.isEmpty()?"":serverAddresses.split(",")[0].trim();

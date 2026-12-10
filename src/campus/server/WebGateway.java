@@ -2,7 +2,6 @@ package campus.server;
 
 import campus.model.Packet;
 import campus.net.NetworkInfo;
-import com.sun.net.httpserver.HttpServer;
 import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
@@ -20,6 +19,9 @@ final class WebGateway {
     private final ExecutorService pool = Executors.newCachedThreadPool(LanScanner.daemon("web"));
     private volatile int httpsPort, httpPort;
     private volatile String ipv4Name;
+    /** Names typed in the browser: loginName opens sign-in, downloadName opens the desktop app download page. */
+    volatile String loginName = "", downloadName = "";
+    volatile AppDownloadServer downloads;
 
     WebGateway(int chatPort, Path root) {
         this.chatPort = chatPort;
@@ -68,7 +70,7 @@ final class WebGateway {
             while (!listener.isClosed()) {
                 try {
                     Socket s = listener.accept();
-                    pool.execute(() -> serve(s));
+                    pool.execute(() -> serve(s, true));
                 } catch (IOException e) {
                     if (!listener.isClosed()) System.err.println("Web: " + e.getMessage());
                 }
@@ -76,31 +78,38 @@ final class WebGateway {
         }, "web-accept");
         t.setDaemon(true);
         t.start();
+        // Plain HTTP serves the same pages directly (no redirect): typing the server's address or name shows the
+        // sign-in form at once, without the certificate warning of the self-signed HTTPS certificate.
+        // HTTPS stays available because browsers allow the microphone and camera (calls) only there.
         for (int port : new int[]{preferredHttp, fallbackHttp}) {
             if (port <= 0) continue;
+            ServerSocket http = new ServerSocket();
             try {
-                HttpServer http = HttpServer.create(new InetSocketAddress(port), 50);
-                http.setExecutor(Executors.newFixedThreadPool(2, LanScanner.daemon("web-redirect")));
-                http.createContext("/", e -> {
-                    try {
-                        String host = Optional.ofNullable(e.getRequestHeaders().getFirst("Host")).orElse("localhost").replaceAll(":\\d+$", "");
-                        if (!host.matches("[A-Za-z0-9.\\-]+") || overIpv6(e.getRemoteAddress().getAddress())) host = ipv4Host();
-                        String path = e.getRequestURI().getPath().toLowerCase(Locale.ROOT);
-                        if (downloadPort > 0 && (path.startsWith("/install") || path.startsWith("/download") || path.startsWith("/setup")))
-                            e.getResponseHeaders().set("Location", "http://" + host + ":" + downloadPort + "/");
-                        else e.getResponseHeaders().set("Location", "https://" + host + (httpsPort == 443 ? "" : ":" + httpsPort) + "/");
-                        e.getResponseHeaders().set("Cache-Control", "no-store");
-                        e.sendResponseHeaders(302, -1);
-                    } finally {
-                        e.close();
-                    }
-                });
-                http.start();
-                httpPort = port;
-                break;
-            } catch (IOException ignored) {
+                http.setReuseAddress(true);
+                http.bind(new InetSocketAddress(port), 100);
+            } catch (IOException e) {
+                http.close();
+                continue;
             }
+            httpPort = port;
+            Thread h = new Thread(() -> {
+                while (!http.isClosed()) {
+                    try {
+                        Socket s = http.accept();
+                        pool.execute(() -> serve(s, false));
+                    } catch (IOException e) {
+                        if (!http.isClosed()) System.err.println("Web: " + e.getMessage());
+                    }
+                }
+            }, "web-accept-http");
+            h.setDaemon(true);
+            h.start();
+            break;
         }
+    }
+
+    int httpPort() {
+        return httpPort;
     }
 
     int httpsPort() {
@@ -124,6 +133,10 @@ final class WebGateway {
         return a instanceof Inet6Address && !a.isLoopbackAddress();
     }
 
+    String httpsAddress(String host) {
+        return "https://" + host + (httpsPort == 443 ? "" : ":" + httpsPort);
+    }
+
     String address(String host) {
         if (httpPort > 0) return "http://" + host + (httpPort == 80 ? "" : ":" + httpPort);
         return "https://" + host + (httpsPort == 443 ? "" : ":" + httpsPort);
@@ -135,38 +148,85 @@ final class WebGateway {
         }
     }
 
-    private void serve(Socket raw) {
+    private void serve(Socket raw, boolean tls) {
         try (Socket s = raw) {
             s.setSoTimeout(20_000);
             s.setTcpNoDelay(true);
-            ((SSLSocket) s).startHandshake();
+            if (tls) ((SSLSocket) s).startHandshake();
             InputStream in = new BufferedInputStream(s.getInputStream());
             OutputStream out = new BufferedOutputStream(s.getOutputStream());
             for (int served = 0; served < 100; served++) {
                 Request r = readRequest(in);
                 if (r == null) return;
                 if (overIpv6(s.getInetAddress())) {
-                    out.write(("HTTP/1.1 302 Found\r\nLocation: https://" + ipv4Host() + (httpsPort == 443 ? "" : ":" + httpsPort)
-                            + "/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
+                    String to = tls ? httpsAddress(ipv4Host()) : (httpPort > 0 ? address(ipv4Host()) : httpsAddress(ipv4Host()));
+                    out.write(("HTTP/1.1 302 Found\r\nLocation: " + to + "/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
                     out.flush();
                     return;
                 }
                 if (r.path().equals("/ws") && r.header("upgrade").equalsIgnoreCase("websocket")) {
-                    upgrade(s, in, out, r);
+                    upgrade(s, in, out, r, tls);
                     return;
                 }
-                if (downloadPort > 0 && r.path().equals("/install")) {
-                    String host = r.header("host").replaceAll(":\\d+$", "");
-                    if (!host.matches("[A-Za-z0-9.\\-]+")) host = ipv4Host();
-                    out.write(("HTTP/1.1 302 Found\r\nLocation: http://" + host + ":" + downloadPort
-                            + "/\r\nCache-Control: no-store\r\nContent-Length: 0\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
-                    out.flush();
+                if (r.path().equals("/net.json")) {
+                    send(out, 200, "application/json", ("{\"https\":" + httpsPort + ",\"http\":" + httpPort + "}").getBytes(StandardCharsets.UTF_8));
                     continue;
                 }
+                if (download(s, r, out)) continue;
                 if (!file(r, out)) return;
             }
         } catch (IOException e) {
         }
+    }
+
+    private static String hostOf(Request r) {
+        String host = r.header("host").toLowerCase(Locale.ROOT).replaceAll(":\\d+$", "");
+        if (host.endsWith(".")) host = host.substring(0, host.length() - 1);
+        return host.matches("[a-z0-9.\\-]+") ? host : "";
+    }
+
+    /**
+     * The desktop app download page, served on this port too: at "/" for the download name (eugene.ne), and at
+     * /download (or /install, /setup) on every other address. Returns false when the request is not for it.
+     */
+    private boolean download(Socket s, Request r, OutputStream out) throws IOException {
+        AppDownloadServer d = downloads;
+        String path = r.path(), host = hostOf(r);
+        boolean downloadHost = !downloadName.isEmpty() && host.equals(downloadName);
+        String page = path.equals("/") && downloadHost || path.equals("/download") || path.equals("/install") || path.equals("/setup") ? "/"
+                : path.equals("/status") || path.equals("/" + AppDownloadServer.SETUP) || path.equals("/CampusConnect.jar") ? path : null;
+        if (page == null) return false;
+        if (d == null) {
+            if (downloadPort <= 0 || !page.equals("/")) return false;
+            String to = "http://" + (host.isEmpty() ? ipv4Host() : host) + ":" + downloadPort + "/";
+            out.write(("HTTP/1.1 302 Found\r\nLocation: " + to + "\r\nCache-Control: no-store\r\nContent-Length: 0\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
+            out.flush();
+            return true;
+        }
+        if (!r.method().equals("GET")) {
+            send(out, 405, "text/plain", "Method not allowed".getBytes(StandardCharsets.UTF_8));
+            return true;
+        }
+        // On the download name, "/" is the download page, so "open in the browser" goes to the sign-in name.
+        String browser = downloadHost ? (loginName.isEmpty() ? "http://" + ipv4Host() + "/" : "http://" + loginName + "/") : "/";
+        AppDownloadServer.Reply reply = d.reply(s.getInetAddress(), page, s.getLocalAddress().getHostAddress(), browser);
+        StringBuilder h = new StringBuilder("HTTP/1.1 ").append(reply.code()).append(reply.code() < 300 ? " OK" : reply.code() == 403 ? " Forbidden" : " Not Found").append("\r\n");
+        if (reply.type() != null) h.append("Content-Type: ").append(reply.type()).append("\r\n");
+        if (reply.disposition() != null) h.append("Content-Disposition: ").append(reply.disposition()).append("\r\n");
+        long length = reply.file() != null ? Files.size(reply.file()) : reply.body() == null ? 0 : reply.body().length;
+        h.append("Content-Length: ").append(length).append("\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: keep-alive\r\n\r\n");
+        out.write(h.toString().getBytes(StandardCharsets.ISO_8859_1));
+        if (reply.file() != null) Files.copy(reply.file(), out);
+        else if (reply.body() != null) out.write(reply.body());
+        out.flush();
+        return true;
+    }
+
+    private static void send(OutputStream out, int code, String type, byte[] body) throws IOException {
+        out.write(("HTTP/1.1 " + code + (code == 200 ? " OK" : " Error") + "\r\nContent-Type: " + type + "\r\nContent-Length: " + body.length
+                + "\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
+        out.write(body);
+        out.flush();
     }
 
     private static Request readRequest(InputStream in) throws IOException {
@@ -212,10 +272,12 @@ final class WebGateway {
             return false;
         }
         byte[] body = Files.readAllBytes(f);
+        String host = r.header("host").matches("[A-Za-z0-9.\\-]+(:\\d+)?") ? r.header("host") : "";
+        String sockets = host.isEmpty() ? "" : " ws://" + host + " wss://" + host;
         String headers = "HTTP/1.1 200 OK\r\nContent-Type: " + TYPES.get(ext) + "\r\nContent-Length: " + body.length
                 + "\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY"
                 + "\r\nPermissions-Policy: camera=(self), microphone=(self)"
-                + "\r\nContent-Security-Policy: default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob: data:; connect-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+                + "\r\nContent-Security-Policy: default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob: data:; connect-src 'self'" + sockets + "; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
                 + "\r\nConnection: keep-alive\r\n\r\n";
         out.write(headers.getBytes(StandardCharsets.ISO_8859_1));
         out.write(body);
@@ -223,9 +285,9 @@ final class WebGateway {
         return true;
     }
 
-    private void upgrade(Socket s, InputStream in, OutputStream out, Request r) throws IOException {
+    private void upgrade(Socket s, InputStream in, OutputStream out, Request r, boolean tls) throws IOException {
         String host = r.header("host"), origin = r.header("origin"), key = r.header("sec-websocket-key");
-        if (key.isEmpty() || origin.isEmpty() || !origin.equalsIgnoreCase("https://" + host)) {
+        if (key.isEmpty() || origin.isEmpty() || !origin.equalsIgnoreCase((tls ? "https://" : "http://") + host)) {
             out.write("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
             out.flush();
             return;

@@ -73,8 +73,10 @@ final class ClientPackage {
             }
         }
         if (!out.containsKey("campus/app/Main.class")) throw new IOException("Client classes not found in " + source);
-        Path art = Path.of("assets", "campus.jpg");
-        if (Files.isRegularFile(art)) out.put("assets/campus.jpg", Files.readAllBytes(art));
+        for (String asset : new String[]{"campus.jpg", "login-hero.jpg"}) {
+            Path art = Path.of("assets", asset);
+            if (Files.isRegularFile(art)) out.put("assets/" + asset, Files.readAllBytes(art));
+        }
         files = out;
         return out;
     }

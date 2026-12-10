@@ -27,7 +27,8 @@ public class ChatServer {
     private final ExecutorService workers=Executors.newCachedThreadPool(LanScanner.daemon("campus-session"));
     private final Semaphore slots=new Semaphore(MAX_CONNECTIONS);
     private int port;
-    private volatile int webPort;
+    private volatile int webPort,webHttpPort;
+    private AppDownloadServer downloadApp;
     public void start()throws Exception {start(()->{});}
     public void start(Runnable ready)throws Exception {
         Properties p=Settings.load("server");
@@ -56,8 +57,9 @@ public class ChatServer {
             catch(IOException e) {
                 System.err.println("  Automatic discovery disabled (UDP "+discoveryPort+"): "+e.getMessage());
             }
+            downloadApp=new AppDownloadServer(downloadPort,port,devices);
             if(downloadPort>0)try {
-                new AppDownloadServer(downloadPort,port,devices).start();
+                downloadApp.start();
                 webPort=downloadPort;
                 for(String ip:NetworkInfo.addresses())System.out.println("  App download for approved computers: http://"+ip+":"+downloadPort);
             }
@@ -86,7 +88,16 @@ public class ChatServer {
             }
         }
     }
-    private volatile String webAddress="";
+    private volatile String webAddress="",loginAddress="",downloadAddress="";
+    /** A name from server.properties such as ines.ne; empty when it is switched off (empty value) or not valid. */
+    private static String webName(Properties p,String key,String standard) {
+        String n=p.getProperty(key,standard).trim().toLowerCase(Locale.ROOT);
+        if(n.endsWith("."))n=n.substring(0,n.length()-1);
+        if(n.isEmpty())return "";
+        if(n.length()<=253&&n.matches("[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*"))return n;
+        System.err.println("  "+key+"=\""+n+"\" is not a valid name; it is ignored.");
+        return "";
+    }
     private void startWeb(Properties p) {
         int https=Settings.number(p,"web.port",443);
         if(https<=0)return;
@@ -95,21 +106,42 @@ public class ChatServer {
             System.err.println("  Browser version disabled: the web folder was not found.");
             return;
         }
-        String name=p.getProperty("web.name","campus").trim().toLowerCase(Locale.ROOT);
-        boolean named=name.matches("[a-z0-9-]{1,40}")&&new NameResponder(name).start();
-        List<String> names=new ArrayList<>(List.of(NetworkInfo.hostName().toLowerCase(Locale.ROOT)));
-        if(named){names.add(name);names.add(name+".local");}
+        String name=webName(p,"web.name","campus"),login=webName(p,"web.login.name","ines.ne"),download=webName(p,"web.download.name","eugene.ne");
+        List<String> answered=new ArrayList<>();
+        for(String n:new String[]{name,login,download})if(!n.isEmpty()&&!answered.contains(n))answered.add(n);
+        boolean named=!answered.isEmpty()&&new NameResponder(answered).start();
+        int dnsPort=Settings.number(p,"dns.port",53);
+        List<String> upstream=new ArrayList<>();
+        for(String u:p.getProperty("dns.upstream","").split(","))if(!u.isBlank())upstream.add(u.trim());
+        boolean dns=dnsPort>0&&!answered.isEmpty()&&new DnsResponder(answered,dnsPort,upstream).start();
+        List<String> certNames=new ArrayList<>();
+        String self=NetworkInfo.hostName().toLowerCase(Locale.ROOT);
+        if(!self.isEmpty())certNames.add(self);
+        certNames.addAll(answered);
+        if(!name.isEmpty()&&!name.contains("."))certNames.add(name+".local");
         try {
             WebGateway web=new WebGateway(port,root);
-            web.preferHost(named?name:null);
+            web.preferHost(named&&!name.isEmpty()?name:null);
             web.downloadPort=webPort;
-            web.start(https,Settings.number(p,"web.port.fallback",5443),Settings.number(p,"web.http.port",80),Settings.number(p,"web.http.port.fallback",8080),names);
-            webAddress=web.address(named?name:NetworkInfo.hostName());
+            web.downloads=downloadApp;
+            web.loginName=login;
+            web.downloadName=download;
+            web.start(https,Settings.number(p,"web.port.fallback",5443),Settings.number(p,"web.http.port",80),Settings.number(p,"web.http.port.fallback",8080),certNames);
+            webHttpPort=web.httpPort();
+            AppDownloadServer.webHttpPort=webHttpPort;
+            webAddress=web.address(named&&!name.isEmpty()?name:NetworkInfo.hostName());
+            loginAddress=login.isEmpty()?"":web.address(login);
+            downloadAddress=download.isEmpty()?"":web.address(download);
             AppDownloadServer.webApp=webAddress;
             System.out.println("  Browser version (nothing to install on clients): "+webAddress);
-            for(String ip:NetworkInfo.addresses())System.out.println("    or "+web.address(ip));
-            if(webPort>0&&web.address("x").startsWith("http://"))System.out.println("  Desktop app installer (no Java needed): "+webAddress+"/install"
-                    +(AppDownloadServer.setupFile()==null?"   [not built yet: run build-client-package.ps1]":""));
+            for(String ip:NetworkInfo.addresses())System.out.println("    or "+web.address(ip)+"   (desktop app: "+web.address(ip)+"/download)");
+            if(!login.isEmpty())System.out.println("  Sign-in page by name: "+loginAddress);
+            if(!download.isEmpty())System.out.println("  Desktop app download by name: "+downloadAddress
+                    +(AppDownloadServer.setupFile()==null?"   [installer not built yet: run build-client-package.ps1]":""));
+            if(dns)System.out.println("  DNS server for these names: UDP "+dnsPort+". Client computers must use this computer as DNS server:"
+                    +" set it in the router's DHCP settings (see README, section 5).");
+            if(webHttpPort>0&&webHttpPort!=80&&(!login.isEmpty()||!download.isEmpty()))
+                System.err.println("  Note: port 80 is in use by another program, so the names need the port: "+loginAddress+" and "+downloadAddress);
         }
         catch(Exception e) {
             System.err.println("  Browser version disabled: "+e.getMessage());
@@ -345,8 +377,9 @@ public class ChatServer {
             check(user!=null,"Please sign in first");
             int me=user.id();
             switch(p.type()) {
-                case "NET_STATE" -> {admin();String[] s=devices.scanState();ok(p,s[0],s[1],s[2],""+port,s[3],webPort>0?""+webPort:"",webAddress);}
+                case "NET_STATE" -> {admin();String[] s=devices.scanState();ok(p,s[0],s[1],s[2],""+port,s[3],webPort>0?""+webPort:"",webAddress,loginAddress,downloadAddress,webHttpPort>0?""+webHttpPort:"");}
                 case "DEVICES" -> {admin();result(p,devices.rows(signedIn()));}
+                case "DEVICE_PROBE" -> {admin();check(a.length==1&&NetworkInfo.isIPv4(a[0].trim()),"Enter a complete IPv4 address, for example 192.168.1.25");ok(p,devices.probe(a[0].trim()));}
                 case "SCAN" -> {admin();ok(p,devices.scan(a.length==1&&a[0].equals("force"))?"STARTED":"SKIPPED");}
                 case "DEVICE_APPROVE" -> {admin();check(a.length==2,"Invalid computer");devices.approve(device(new String[]{a[0]},1),a[1]);ok(p);changed();}
                 case "DEVICE_BLOCK","DEVICE_REMOVE" -> {

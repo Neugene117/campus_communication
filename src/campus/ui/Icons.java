@@ -337,6 +337,36 @@ public final class Icons implements Icon {
                     line(g, 12 + Math.cos(a) * 7, 12 + Math.sin(a) * 7, 12 + Math.cos(a) * 9.5, 12 + Math.sin(a) * 9.5);
                 }
             }
+            case "eyeOff" -> {
+                Path2D.Double p = new Path2D.Double();
+                p.moveTo(2, 12); p.curveTo(4.5, 7, 8, 5, 12, 5); p.curveTo(16, 5, 19.5, 7, 22, 12);
+                p.curveTo(19.5, 17, 16, 19, 12, 19); p.curveTo(8, 19, 4.5, 17, 2, 12); p.closePath();
+                g.draw(p);
+                circle(g, 12, 12, 3);
+                line(g, 3.5, 3.5, 20.5, 20.5);
+            }
+            case "wifiOff" -> {
+                g.draw(new Arc2D.Double(1, 4, 22, 20, 40, 100, Arc2D.OPEN));
+                g.draw(new Arc2D.Double(4.5, 8, 15, 14, 40, 100, Arc2D.OPEN));
+                g.draw(new Arc2D.Double(8, 12, 8, 7.5, 40, 100, Arc2D.OPEN));
+                dot(g, 12, 19.5, 1.5);
+                line(g, 3, 3, 21, 21);
+            }
+            case "settings" -> {
+                Path2D.Double p = new Path2D.Double();
+                for (int i = 0; i < 8; i++) {
+                    double c = Math.toRadians(i * 45);
+                    double[][] pts = {{-17, 7.4}, {-10, 10.2}, {10, 10.2}, {17, 7.4}};
+                    for (int k = 0; k < pts.length; k++) {
+                        double t = c + Math.toRadians(pts[k][0]), r = pts[k][1];
+                        double x = 12 + Math.cos(t) * r, y = 12 + Math.sin(t) * r;
+                        if (i == 0 && k == 0) p.moveTo(x, y); else p.lineTo(x, y);
+                    }
+                }
+                p.closePath();
+                g.draw(p);
+                circle(g, 12, 12, 3.2);
+            }
             case "dot" -> dot(g, 12, 12, 5);
             case "home" -> {
                 poly(g, 3, 10.5, 12, 3, 21, 10.5); poly(g, 5.5, 9, 5.5, 20.5, 18.5, 20.5, 18.5, 9); poly(g, 10, 20.5, 10, 14.5, 14, 14.5, 14, 20.5);
