@@ -1,0 +1,4 @@
+{
+    "java.project.sourcePaths": ["client/src", "server/src", "shared/src"],
+    "java.project.referencedLibraries": ["server/lib/**/*.jar"]
+}

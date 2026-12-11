@@ -1,3 +1,8 @@
 *.md
 *.iml
 *.ps1
+# Build output (build.ps1 and client/build-client-package.ps1 recreate it)
+bin/
+build/
+# Written automatically on each computer when Campus Connect finds the server
+client/config/
