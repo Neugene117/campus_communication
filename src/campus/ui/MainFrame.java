@@ -14,23 +14,16 @@ import java.util.concurrent.*;
 public class MainFrame extends JFrame {
     final ChatClient client;
     final User user;
-    final DashboardPanel dashboard;
     final ChatPanel chat;
     final EmailPanel mail;
     final CallWindow calls;
     final AdminPanel admin;
     private final CardLayout cards=new CardLayout();
-    private final JPanel content=Theme.panel(cards,Theme.BG);
-    private final JLabel crumbs=new JLabel();
-    private final JLabel status=Theme.label("CONNECTED TO LAN",10,Theme.GREEN,true);
-    private final NavItem home,chats,emails,manage;
-    private final List<NavItem> items=new ArrayList<>();
-    private final List<JComponent> expandedOnly=new ArrayList<>();
-    private final JPanel sidebar=Theme.vertical(Theme.WHITE);
-    private final JPanel statusCard;
-    private boolean collapsed;
+    private final PageHolder content=new PageHolder(cards);
+    private final Rail rail=new Rail();
+    private final RailButton chats,emails,manage;
     private int unreadChats,unreadMail,requests;
-    private JComponent bell;
+    private RailButton bell;
     private final ExecutorService queue=Executors.newSingleThreadExecutor(r-> {
         Thread t=new Thread(r,"campus-ui-network");
         t.setDaemon(true);
@@ -38,7 +31,10 @@ public class MainFrame extends JFrame {
     });
     private final javax.swing.Timer periodic,debounce;
     private boolean refreshing,again,leaving;
-    private String page="dashboard";
+    private int ticks;
+    private String page="chat";
+    private Color linkColor=Theme.GREEN;
+    private String linkText="Connected to the campus network";
     public MainFrame(ChatClient client,User user) {
         super("Campus Connect | "+user.name());
         this.client=client;
@@ -49,95 +45,82 @@ public class MainFrame extends JFrame {
         client.callEvents(calls::receive);
         client.notices(p->SwingUtilities.invokeLater(()->notice(p)));
         setDefaultCloseOperation(DO_NOTHING_ON_CLOSE);
-        setMinimumSize(new Dimension(1040,660));
+        setMinimumSize(new Dimension(980,640));
         Rectangle screen=GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
         setSize(Math.min(1380,screen.width-24),Math.min(840,screen.height-24));
         setLocationRelativeTo(null);
-        JPanel root=Theme.panel(new BorderLayout(),Theme.BG);
+        JPanel root=Theme.panel(new BorderLayout(),Theme.WHITE);
 
-        sidebar.setBorder(new CompoundBorder(new MatteBorder(0,0,0,1,Theme.LINE),new EmptyBorder(18,14,16,14)));
-        JPanel brand=Theme.transparent(new BorderLayout(12,0));
-        brand.add(Theme.logo(42),BorderLayout.WEST);
-        JPanel brandWords=Theme.transparent(new GridLayout(2,1));
-        brandWords.add(Theme.label("Campus Connect",16,Theme.INK,true));
-        brandWords.add(Theme.label("Campus communication portal",11,Theme.MUTED,false));
-        brand.add(brandWords,BorderLayout.CENTER);
-        expandedOnly.add(brandWords);
-        brand.setAlignmentX(0);
-        brand.setMaximumSize(new Dimension(Integer.MAX_VALUE,46));
-        sidebar.add(brand);
-        sidebar.add(Box.createVerticalStrut(22));
-        section("MAIN");
-        home=nav("grid","Dashboard",()->showPage("dashboard"));
-        chats=nav("chatDots","Chats",()->showPage("chat"));
-        emails=nav("mail","Email",()->showPage("mail"));
-        if(admin!=null) {
-            section("ADMINISTRATION");
-            manage=nav("monitor","Network computers",()->showPage("admin"));
-            manage.setToolTipText("Network computers: approve or block");
-        }
-        else manage=null;
-        section("SETTINGS");
-        nav("music","Ringtones & sounds",()->calls.ringtoneSettings());
-        nav("logout","Sign out",this::leave);
-        sidebar.add(Box.createVerticalGlue());
-        statusCard=new Theme.RoundPanel(new BorderLayout(10,0),Theme.SURFACE,16,Theme.LINE);
-        statusCard.setBorder(new EmptyBorder(12,12,12,12));
-        statusCard.add(Theme.logo(34),BorderLayout.WEST);
-        JPanel statusWords=Theme.transparent(new GridLayout(2,1));
-        statusWords.add(Theme.label("Campus Connect",13,Theme.INK,true));
-        status.setIcon(dot(Theme.GREEN));
-        status.setIconTextGap(6);
-        statusWords.add(status);
-        statusCard.add(statusWords,BorderLayout.CENTER);
-        statusCard.setAlignmentX(0);
-        statusCard.setMaximumSize(new Dimension(Integer.MAX_VALUE,64));
-        sidebar.add(statusCard);
-        sidebar.setPreferredSize(new Dimension(256,600));
-        root.add(sidebar,BorderLayout.WEST);
-
-        JPanel main=Theme.panel(new BorderLayout(),Theme.BG);
-        JPanel top=Theme.panel(new BorderLayout(16,0),Theme.WHITE);
-        top.setBorder(new CompoundBorder(new MatteBorder(0,0,1,0,Theme.LINE),new EmptyBorder(12,20,12,22)));
-        JPanel left=Theme.transparent(new FlowLayout(FlowLayout.LEFT,14,0));
-        JButton menu=Theme.iconButton("menu","Show or hide the menu");
-        menu.addActionListener(e->toggleSidebar());
-        left.add(menu);
-        crumbs.setFont(Theme.font(14,true));
-        left.add(crumbs);
-        top.add(left,BorderLayout.CENTER);
-        JPanel right=Theme.transparent(new FlowLayout(FlowLayout.RIGHT,10,0));
-        JButton bellButton=Theme.iconButton("bell","Notifications");
-        bellButton.addActionListener(e->notifications(bellButton));
-        bell=new JPanel(new BorderLayout()) {
-            @Override protected void paintChildren(Graphics g) {
-                super.paintChildren(g);
-                Theme.paintBadge((Graphics2D)g,unreadChats+unreadMail+requests,getWidth()-9,9,Theme.RED);
+        // WhatsApp-style navigation bar: a slim column of icons, chats and email at the top.
+        JComponent logo=new JComponent() {
+            {
+                setPreferredSize(new Dimension(68,58));
+                setMaximumSize(new Dimension(68,58));
+                setAlignmentX(.5f);
+                setToolTipText("Campus Connect");
+            }
+            @Override protected void paintComponent(Graphics raw) {
+                Graphics2D g=(Graphics2D)raw.create();
+                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING,RenderingHints.VALUE_ANTIALIAS_ON);
+                Theme.paintLogo(g,(getWidth()-36)/2.0,8,36);
+                g.setColor(Color.WHITE);
+                g.fillOval(getWidth()/2+11,37,11,11);
+                g.setColor(linkColor);
+                g.fillOval(getWidth()/2+13,39,7,7);
+                g.dispose();
+            }
+            @Override public String getToolTipText(MouseEvent e) {
+                return "Campus Connect  ·  "+linkText;
             }
         };
-        bell.setOpaque(false);
-        bell.setBorder(new EmptyBorder(4,0,0,6));
-        bell.add(bellButton);
-        right.add(bell);
-        JButton sounds=Theme.iconButton("volume","Ringtones & sounds");
-        sounds.addActionListener(e->calls.ringtoneSettings());
-        right.add(sounds);
-        JPanel sep=Theme.panel(null,Theme.LINE);
-        sep.setPreferredSize(new Dimension(1,30));
-        right.add(sep);
-        right.add(account());
-        top.add(right,BorderLayout.EAST);
-        main.add(top,BorderLayout.NORTH);
+        rail.add(logo);
+        rail.add(Box.createVerticalStrut(8));
+        chats=rail.button("chatDots","Chats",()->showPage("chat"));
+        emails=rail.button("mail","Email",()->showPage("mail"));
+        if(admin!=null)manage=rail.button("monitor","Network computers: approve or block",()->showPage("admin"));
+        else manage=null;
+        rail.bottom();
+        bell=rail.button("bell","Notifications",null);
+        bell.action=()->notifications(bell);
+        bell.selectable=false;
+        RailButton tones=rail.button("music","Ringtones & sounds",()->calls.ringtoneSettings());
+        tones.selectable=false;
+        rail.add(Box.createVerticalStrut(6));
+        JComponent me=new JComponent() {
+            boolean over;
+            {
+                setPreferredSize(new Dimension(68,56));
+                setMaximumSize(new Dimension(68,56));
+                setAlignmentX(.5f);
+                setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+                setToolTipText(user.name()+"  ·  "+user.role());
+                addMouseListener(new MouseAdapter() {
+                    @Override public void mouseEntered(MouseEvent e) { over=true; repaint(); }
+                    @Override public void mouseExited(MouseEvent e) { over=false; repaint(); }
+                    @Override public void mousePressed(MouseEvent e) { accountMenu((JComponent)e.getComponent()); }
+                });
+            }
+            @Override protected void paintComponent(Graphics raw) {
+                Graphics2D g=(Graphics2D)raw.create();
+                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING,RenderingHints.VALUE_ANTIALIAS_ON);
+                int x=(getWidth()-38)/2,y=8;
+                if(over) {
+                    g.setColor(Theme.RED_LINE);
+                    g.fillOval(x-3,y-3,44,44);
+                }
+                g.dispose();
+                Theme.paintAvatar((Graphics2D)raw,user.name(),x,y,38);
+            }
+        };
+        rail.add(me);
+        root.add(rail,BorderLayout.WEST);
 
-        dashboard=new DashboardPanel(this);
         chat=new ChatPanel(this);
         mail=new EmailPanel(this);
-        content.add(dashboard,"dashboard");
         content.add(chat,"chat");
         content.add(mail,"mail");
         if(admin!=null)content.add(admin,"admin");
-        main.add(content,BorderLayout.CENTER);
-        root.add(main,BorderLayout.CENTER);
+        root.add(content,BorderLayout.CENTER);
         setContentPane(root);
 
         debounce=new javax.swing.Timer(100,e->refresh());
@@ -157,76 +140,12 @@ public class MainFrame extends JFrame {
                 refresh();
             }
         });
-        showPage("dashboard");
+        showPage("chat");
     }
 
-    private void section(String name) {
-        JLabel l=Theme.label(name,11,Theme.FAINT,true);
-        l.setBorder(new EmptyBorder(14,12,8,0));
-        l.setAlignmentX(0);
-        sidebar.add(l);
-        expandedOnly.add(l);
-    }
-    private NavItem nav(String icon,String text,Runnable action) {
-        NavItem n=new NavItem(icon,text,action);
-        n.setAlignmentX(0);
-        sidebar.add(n);
-        sidebar.add(Box.createVerticalStrut(4));
-        items.add(n);
-        return n;
-    }
-    private void toggleSidebar() {
-        collapsed=!collapsed;
-        for(JComponent c:expandedOnly)c.setVisible(!collapsed);
-        statusCard.setVisible(!collapsed);
-        for(NavItem n:items)n.setToolTipText(collapsed?n.text:null);
-        sidebar.setBorder(new CompoundBorder(new MatteBorder(0,0,0,1,Theme.LINE),new EmptyBorder(18,collapsed?12:14,16,collapsed?12:14)));
-        sidebar.setPreferredSize(new Dimension(collapsed?78:256,600));
-        sidebar.revalidate();
-        sidebar.repaint();
-    }
-    private JComponent account() {
-        JPanel a=new JPanel(new BorderLayout(10,0)) {
-            boolean over;
-            {
-                addMouseListener(new MouseAdapter() {
-                    @Override public void mouseEntered(MouseEvent e) {
-                        over=true;
-                        repaint();
-                    }
-                    @Override public void mouseExited(MouseEvent e) {
-                        over=false;
-                        repaint();
-                    }
-                    @Override public void mousePressed(MouseEvent e) {
-                        accountMenu((JComponent)e.getComponent());
-                    }
-                });
-            }
-            @Override protected void paintComponent(Graphics raw) {
-                if(!over)return;
-                Graphics2D g=(Graphics2D)raw.create();
-                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING,RenderingHints.VALUE_ANTIALIAS_ON);
-                g.setColor(Theme.HOVER);
-                g.fillRoundRect(0,0,getWidth(),getHeight(),12,12);
-                g.dispose();
-            }
-        };
-        a.setOpaque(false);
-        a.setBorder(new EmptyBorder(3,6,3,8));
-        a.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-        a.add(Theme.avatar(user.name(),38),BorderLayout.WEST);
-        JPanel words=Theme.transparent(new GridLayout(2,1));
-        words.add(Theme.label(user.name(),13,Theme.INK,true));
-        words.add(Theme.label(user.role(),12,Theme.RED,true));
-        a.add(words,BorderLayout.CENTER);
-        JLabel chevron=new JLabel(Icons.of("chevronDown",16,Theme.MUTED));
-        a.add(chevron,BorderLayout.EAST);
-        return a;
-    }
     private void accountMenu(JComponent anchor) {
         JPopupMenu m=new JPopupMenu();
-        JMenuItem who=new JMenuItem("@"+user.username()+"  ·  "+user.role(),Icons.of("user",16,Theme.MUTED));
+        JMenuItem who=new JMenuItem(user.name()+"  (@"+user.username()+")  ·  "+user.role(),Icons.of("user",16,Theme.MUTED));
         who.setEnabled(false);
         m.add(who);
         m.addSeparator();
@@ -237,7 +156,7 @@ public class MainFrame extends JFrame {
         out.setForeground(Theme.RED);
         out.addActionListener(e->leave());
         m.add(out);
-        m.show(anchor,anchor.getWidth()-m.getPreferredSize().width,anchor.getHeight()+6);
+        m.show(anchor,anchor.getWidth()-6,anchor.getHeight()-m.getPreferredSize().height);
     }
     private void notifications(JComponent anchor) {
         JPopupMenu m=new JPopupMenu();
@@ -266,42 +185,23 @@ public class MainFrame extends JFrame {
             none.setEnabled(false);
             m.add(none);
         }
-        m.show(anchor,anchor.getWidth()-Math.max(260,m.getPreferredSize().width),anchor.getHeight()+6);
-    }
-    private static Icon dot(Color c) {
-        return new Icon() {
-            public int getIconWidth() { return 8; }
-            public int getIconHeight() { return 8; }
-            public void paintIcon(Component comp,Graphics raw,int x,int y) {
-                Graphics2D g=(Graphics2D)raw.create();
-                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING,RenderingHints.VALUE_ANTIALIAS_ON);
-                g.setColor(c);
-                g.fillOval(x,y,8,8);
-                g.dispose();
-            }
-        };
+        m.show(anchor,anchor.getWidth()-6,Math.max(0,anchor.getHeight()-m.getPreferredSize().height));
     }
     private void setStatus(String text,Color c) {
-        status.setText(text);
-        status.setForeground(c);
-        status.setIcon(dot(c));
+        linkText=text;
+        if(!c.equals(linkColor)) {
+            linkColor=c;
+            rail.repaint();
+        }
     }
 
     void showPage(String p) {
+        boolean changed=!p.equals(page);
         page=p;
         cards.show(content,p);
-        String name=switch(p) {
-            case "chat" -> "Chats";
-            case "mail" -> "Internal email";
-            case "admin" -> "Network computers";
-            default -> "Dashboard";
-        };
-        crumbs.setText("<html><font color='#6b7280'>"+(p.equals("admin")?"Administration":"Home")+"</font>&nbsp;&nbsp;<font color='#d1d5db'>/</font>&nbsp;&nbsp;<font color='#dc2626'>"+name+"</font></html>");
+        if(changed)content.reveal();
         if(admin!=null)admin.setActive(p.equals("admin"));
-        home.setActive(p.equals("dashboard"));
-        chats.setActive(p.equals("chat"));
-        emails.setActive(p.equals("mail"));
-        if(manage!=null)manage.setActive(p.equals("admin"));
+        rail.select(p.equals("chat")?chats:p.equals("mail")?emails:manage);
         refresh();
     }
     boolean readingChats() {
@@ -342,8 +242,8 @@ public class MainFrame extends JFrame {
         }
         refreshing=true;
         ChatPanel.Target target=chat.target();
-        boolean needSent=page.equals("mail")||page.equals("dashboard");
-        boolean needDevices=admin!=null&&page.equals("dashboard");
+        boolean needSent=page.equals("mail");
+        boolean needDevices=admin!=null&&!page.equals("admin")&&ticks++%4==0;
         long knownThrough=chat.knownThrough();
         queue.submit(()-> {
             try {
@@ -374,10 +274,9 @@ public class MainFrame extends JFrame {
                 Snapshot s=new Snapshot(people,groups,inbox,sent,devices,hist,target,pending);
                 SwingUtilities.invokeLater(()-> {
                     if(leaving)return;
-                    setStatus("CONNECTED TO LAN",Theme.GREEN);
+                    setStatus("Connected to the campus network",Theme.GREEN);
                     chat.updateLists(s.people,s.groups);
                     mail.update(s.people,s.inbox,s.sent);
-                    dashboard.update(s.people,s.groups,s.inbox,s.sent,s.devices);
                     int unread=0;
                     for(String[] r:s.people)unread+=Integer.parseInt(r[4]);
                     for(String[] r:s.groups)unread+=Integer.parseInt(r[4]);
@@ -404,7 +303,7 @@ public class MainFrame extends JFrame {
                     refreshing=false;
                     if(leaving)return;
                     if(!client.connected())disconnected();
-                    else setStatus("REQUEST FAILED · RETRYING",Theme.RED);
+                    else setStatus("A request failed: retrying",Theme.RED);
                 });
             }
         });
@@ -435,7 +334,7 @@ public class MainFrame extends JFrame {
             if(requests==0)adminRequests(1);
         }
         if(page.equals("admin"))admin.load();
-        else if(page.equals("dashboard"))refresh();
+        else refresh();
     }
     void adminRequests(int n) {
         requests=n;
@@ -486,66 +385,150 @@ public class MainFrame extends JFrame {
         leave();
     }
 
-    private final class NavItem extends JComponent {
-        final String icon,text;
+    /** The narrow navigation bar on the left. A soft red pill glides to the selected icon. */
+    private final class Rail extends JPanel {
+        private final Motion.Tween y=new Motion.Tween(this,320,-1);
+        private RailButton selected;
+        private int bottomFrom=Integer.MAX_VALUE;
+        Rail() {
+            setLayout(null);
+            setBackground(new Color(240,242,245));
+            setBorder(new CompoundBorder(new MatteBorder(0,0,0,1,Theme.LINE),new EmptyBorder(6,0,8,0)));
+            setPreferredSize(new Dimension(69,600));
+        }
+        /** Everything added after this sits at the bottom of the bar. */
+        void bottom() {
+            bottomFrom=getComponentCount();
+        }
+        @Override public void doLayout() {
+            Insets in=getInsets();
+            int w=getWidth()-in.left-in.right,y=in.top;
+            Component[] all=getComponents();
+            for(int i=0;i<Math.min(bottomFrom,all.length);i++) {
+                int h=all[i].getPreferredSize().height;
+                all[i].setBounds(in.left,y,w,h);
+                y+=h;
+            }
+            y=getHeight()-in.bottom;
+            for(int i=all.length-1;i>=bottomFrom;i--) {
+                int h=all[i].getPreferredSize().height;
+                y-=h;
+                all[i].setBounds(in.left,y,w,h);
+            }
+        }
+        RailButton button(String icon,String tip,Runnable action) {
+            RailButton b=new RailButton(icon,tip,action);
+            add(b);
+            add(Box.createVerticalStrut(4));
+            return b;
+        }
+        void select(RailButton b) {
+            if(b==null)return;
+            boolean first=selected==null;
+            selected=b;
+            for(Component c:getComponents())if(c instanceof RailButton r)r.repaint();
+            SwingUtilities.invokeLater(()-> {
+                if(selected!=b)return;
+                if(first||y.target()<0)y.set(b.getY());
+                else y.to(b.getY());
+                repaint();
+            });
+        }
+        @Override protected void paintComponent(Graphics raw) {
+            super.paintComponent(raw);
+            if(selected==null)return;
+            if(Math.abs(y.target()-selected.getY())>0.5)y.to(selected.getY());
+            Graphics2D g=(Graphics2D)raw.create();
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING,RenderingHints.VALUE_ANTIALIAS_ON);
+            float top=y.value();
+            int x=(getWidth()-48)/2;
+            g.setColor(new Color(254,226,226));
+            g.fillRoundRect(x,Math.round(top)+2,48,44,16,16);
+            g.setColor(Theme.RED);
+            g.fillRoundRect(0,Math.round(top)+12,4,24,4,4);
+            g.dispose();
+        }
+    }
+
+    /** One icon of the navigation bar, with a badge that pops when its number changes. */
+    private final class RailButton extends JComponent {
+        final String icon;
+        Runnable action;
+        boolean selectable=true;
         private int badge;
-        private boolean active,over;
-        NavItem(String icon,String text,Runnable action) {
+        private final Motion.Tween hover=new Motion.Tween(this,180,0),pop=new Motion.Tween(this,420,1).back();
+        RailButton(String icon,String tip,Runnable action) {
             this.icon=icon;
-            this.text=text;
+            this.action=action;
+            setToolTipText(tip);
+            setAlignmentX(.5f);
             setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-            setFont(Theme.font(14,true));
             addMouseListener(new MouseAdapter() {
-                @Override public void mouseEntered(MouseEvent e) {
-                    over=true;
-                    repaint();
-                }
-                @Override public void mouseExited(MouseEvent e) {
-                    over=false;
-                    repaint();
-                }
+                @Override public void mouseEntered(MouseEvent e) { hover.to(1); }
+                @Override public void mouseExited(MouseEvent e) { hover.to(0); }
                 @Override public void mouseReleased(MouseEvent e) {
-                    if(contains(e.getPoint())&&SwingUtilities.isLeftMouseButton(e))action.run();
+                    if(contains(e.getPoint())&&SwingUtilities.isLeftMouseButton(e)&&RailButton.this.action!=null)RailButton.this.action.run();
                 }
             });
         }
-        void setActive(boolean a) {
-            active=a;
+        void setBadge(int n) {
+            if(n==badge)return;
+            boolean grew=n>badge;
+            badge=n;
+            if(grew) {
+                pop.set(0.3f);
+                pop.to(1);
+            }
             repaint();
         }
-        void setBadge(int n) {
-            if(n!=badge) {
-                badge=n;
-                repaint();
-            }
-        }
-        @Override public Dimension getPreferredSize() { return new Dimension(collapsed?52:226,44); }
-        @Override public Dimension getMaximumSize() { return new Dimension(Integer.MAX_VALUE,44); }
+        @Override public Dimension getPreferredSize() { return new Dimension(68,48); }
+        @Override public Dimension getMaximumSize() { return new Dimension(68,48); }
         @Override protected void paintComponent(Graphics raw) {
             Graphics2D g=(Graphics2D)raw.create();
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING,RenderingHints.VALUE_ANTIALIAS_ON);
-            g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING,RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
-            int w=getWidth(),h=getHeight();
-            if(active||over) {
-                g.setColor(active?Theme.RED_SOFT:Theme.HOVER);
-                g.fillRoundRect(0,0,w,h,12,12);
+            boolean on=selectable&&rail.selected==this;
+            float h=hover.value();
+            int x=(getWidth()-48)/2;
+            if(!on&&h>0.01) {
+                g.setColor(new Color(0,0,0,Math.round(14*h)));
+                g.fillRoundRect(x,2,48,44,16,16);
             }
-            if(active) {
-                g.setColor(Theme.RED);
-                g.fillRoundRect(0,10,3,h-20,3,3);
+            double cy=getHeight()/2.0-h*1.5;
+            Icons.paint(g,icon,on?Theme.RED:Motion.mix(new Color(84,101,111),Theme.INK,h),getWidth()/2.0,cy,23+h);
+            if(badge>0) {
+                float p=Math.max(0.01f,pop.value());
+                Graphics2D b=(Graphics2D)g.create();
+                b.translate(getWidth()/2.0+13,13);
+                b.scale(p,p);
+                Theme.paintBadge(b,badge,0,0,Theme.RED);
+                b.dispose();
             }
-            Color c=active?Theme.RED:over?Theme.INK:Theme.TEXT;
-            double cx=collapsed?w/2.0:24;
-            Icons.paint(g,icon,active?Theme.RED:over?Theme.INK:Theme.MUTED,cx,h/2.0,20);
-            if(!collapsed) {
-                g.setFont(Theme.fit(getFont(),text));
-                g.setColor(c);
-                FontMetrics m=g.getFontMetrics();
-                g.drawString(text,46,(h+m.getAscent()-m.getDescent())/2);
-                if(badge>0)Theme.paintBadge(g,badge,w-22,h/2,Theme.RED);
-            }
-            else if(badge>0)Theme.paintBadge(g,badge,(int)cx+12,12,Theme.RED);
             g.dispose();
+        }
+    }
+
+    /** The page area: a page glides in when it is chosen. */
+    private static final class PageHolder extends JPanel {
+        private long shown;
+        PageHolder(CardLayout layout) {
+            super(layout);
+            setBackground(Theme.WHITE);
+        }
+        void reveal() {
+            shown=Motion.now();
+            Motion.play(this,300);
+        }
+        @Override protected void paintChildren(Graphics g) {
+            float p=Motion.outCubic(Motion.progress(shown,Motion.now(),0,260));
+            if(shown==0||p>=1) {
+                super.paintChildren(g);
+                return;
+            }
+            Graphics2D c=(Graphics2D)g.create();
+            c.translate(0,Math.round((1-p)*14));
+            Motion.fade(c,0.25f+0.75f*p);
+            super.paintChildren(c);
+            c.dispose();
         }
     }
 }

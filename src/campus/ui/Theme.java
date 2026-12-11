@@ -480,6 +480,10 @@ public class Theme {
         };
     }
     private static final Color[][] AVATAR={{new Color(254,226,226),RED},{new Color(220,252,231),GREEN},{new Color(224,242,254),BLUE},{new Color(254,243,199),AMBER},{new Color(237,233,254),VIOLET},{new Color(252,231,243),new Color(219,39,119)}};
+    /** The strong colour of someone's avatar, e.g. for their name above group messages. */
+    public static Color avatarColor(String name) {
+        return AVATAR[Math.floorMod(name==null?0:name.hashCode(),AVATAR.length)][1];
+    }
     public static void paintAvatar(Graphics2D raw,String name,int x,int y,int size) {
         Graphics2D g=(Graphics2D)raw.create();
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING,RenderingHints.VALUE_ANTIALIAS_ON);

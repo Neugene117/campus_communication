@@ -13,6 +13,27 @@ function el(tag, attrs = {}, ...children) {
   return n;
 }
 const initial = name => (name || '?').trim().charAt(0).toUpperCase() || '?';
+// Initials and avatar colour chosen exactly as the desktop app does (Theme.initials / Theme.paintAvatar).
+const initials = name => {
+  const parts = (name || '').trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return '?';
+  return (parts[0][0] + (parts.length > 1 ? parts[parts.length - 1][0] : '')).toUpperCase();
+};
+const javaHash = s => { let h = 0; for (const ch of String(s || '')) h = (Math.imul(31, h) + ch.charCodeAt(0)) | 0; return h; };
+const tone = name => 'c' + (((javaHash(name) % 6) + 6) % 6);
+function icon(id, cls = '') {
+  const ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg'), use = document.createElementNS(ns, 'use');
+  svg.setAttribute('class', ('ic ' + cls).trim()); use.setAttribute('href', '#' + id); svg.append(use);
+  return svg;
+}
+function avatar(name, group, online) {
+  return el('div', { class: 'avatar ' + (group ? 'group' : tone(name)) }, group ? icon('i-group') : initials(name),
+    online == null ? null : el('span', { class: 'dot' + (online ? ' on' : '') }));
+}
+function connState(ok, text) {
+  const c = $('conn-state'); if (!c) return;
+  c.className = 'conn ' + (ok ? 'ok' : 'bad'); c.title = text;
+}
 const MAX_ID = '9223372036854775807';
 
 const encoder = new TextEncoder(), decoder = new TextDecoder();
@@ -250,7 +271,7 @@ const app = {
   },
 
   reconnecting() {
-    $('conn-state').textContent = '● Reconnecting…'; $('conn-state').className = 'conn bad';
+    connState(false, 'Reconnecting…');
   },
 
   lost() {
@@ -325,8 +346,11 @@ const main = {
 
   start() {
     app.screen('app');
-    $('me-name').textContent = `${app.me.name} · ${app.me.role}`;
-    $('conn-state').textContent = '● Connected'; $('conn-state').className = 'conn ok';
+    $('me-name').textContent = ', ' + app.me.name.trim().split(/\s+/)[0];
+    const me = $('me-avatar'); me.className = 'rail-me avatar ' + tone(app.me.name); me.textContent = initials(app.me.name);
+    me.title = `${app.me.name} (@${app.me.username}) · ${app.me.role}`;
+    connState(true, 'Connected to the campus network');
+    this.listShown = false;
     $('admin-note').textContent = app.me.role === 'Admin' ? 'Approving and blocking computers is done on the Admin page of the Campus Connect app on the server computer.' : '';
     this.updateSoundButton();
     if (!this.wired) this.wire();
@@ -359,11 +383,16 @@ const main = {
     window.addEventListener('focus', () => this.ackVisible());
   },
 
-  updateSoundButton() { $('sound-toggle').textContent = sound.enabled() ? '🔔 Sound on' : '🔕 Sound off'; },
+  updateSoundButton() {
+    const on = sound.enabled(), b = $('sound-toggle');
+    b.replaceChildren(icon(on ? 'i-bell' : 'i-bell-off'));
+    b.title = on ? 'Sound for new messages is on (click to turn off)' : 'Sound for new messages is off (click to turn on)';
+  },
 
   showPage(p) {
     this.page = p;
     $('tab-chats').classList.toggle('active', p === 'chats'); $('tab-mail').classList.toggle('active', p === 'mail');
+    if (p === 'mail') { show($('chat-empty'), false); }
     show($('side-chats'), p === 'chats'); show($('side-mail'), p === 'mail');
     if (p === 'mail') { show($('chat'), false); show($('chat-empty'), false); show($('mail-view')); this.renderMailList(); if (!$('mail-view').childElementCount) $('mail-view').replaceChildren(el('div', { class: 'empty' }, 'Select an email, or write a new one.')); }
     else { show($('mail-view'), false); this.openTarget(this.target); }
@@ -391,9 +420,9 @@ const main = {
       if (this.page === 'mail') this.renderMailList();
       if (t && t === this.target) this.renderHistory();
       if (pending.length) this.arrived(pending);
-      $('conn-state').textContent = '● Connected'; $('conn-state').className = 'conn ok';
+      connState(true, 'Connected to the campus network');
     } catch (e) {
-      if (!e.offline && !e.denied) { $('conn-state').textContent = '● Request failed; retrying'; $('conn-state').className = 'conn bad'; }
+      if (!e.offline && !e.denied) connState(false, 'A request failed: retrying');
     } finally {
       this.refreshing = false;
       if (this.again) { this.again = false; this.changedSoon(); }
@@ -437,22 +466,28 @@ const main = {
   renderLists() {
     const q = $('search').value.trim().toLowerCase();
     const match = s => !q || s.toLowerCase().includes(q);
-    const groupItems = this.groups.filter(g => match(g[1])).map(g => this.item({ group: true, id: g[0], name: g[1] }, g[3] + ' members', Number(g[4]), null));
+    const groupItems = this.groups.filter(g => match(g[1])).map(g => this.item({ group: true, id: g[0], name: g[1] }, 'Group · ' + g[3] + ' members', Number(g[4]), null));
     const peopleItems = this.people.filter(p => match(p[1]) || match(p[3])).sort((a, b) => (b[6] - a[6]) || a[1].localeCompare(b[1]))
-      .map(p => this.item({ group: false, id: p[0], name: p[1] }, p[2] + (p[6] === '1' ? ' · online' : p[5] ? ' · seen ' + p[5] : ''), Number(p[4]), p[6] === '1'));
+      .map(p => this.item({ group: false, id: p[0], name: p[1] }, (p[6] === '1' ? 'online · ' : p[5] ? 'last seen ' + p[5] + ' · ' : '') + p[2], Number(p[4]), p[6] === '1'));
+    // The first time the lists fill, their rows glide in one after another.
+    const enter = !this.listShown && (groupItems.length + peopleItems.length) > 0;
+    if (enter) { this.listShown = true; [...groupItems, ...peopleItems].forEach((n, i) => n.style.setProperty('--i', Math.min(i, 12))); }
+    for (const id of ['group-list', 'people-list']) $(id).classList.toggle('enter', enter);
     $('group-list').replaceChildren(...(groupItems.length ? groupItems : [el('div', { class: 'muted small' }, q ? 'No matching groups' : 'No groups yet')]));
     $('people-list').replaceChildren(...(peopleItems.length ? peopleItems : [el('div', { class: 'muted small' }, q ? 'Nobody found' : 'No other users yet')]));
     const unread = this.people.reduce((n, p) => n + Number(p[4]), 0) + this.groups.reduce((n, g) => n + Number(g[4]), 0);
-    $('tab-chats').textContent = unread ? `Chats (${unread})` : 'Chats';
     const unreadMail = this.inbox.filter(m => m[4] === '0').length;
-    $('tab-mail').textContent = unreadMail ? `Email (${unreadMail})` : 'Email';
+    for (const [id, n] of [['tab-chats', unread], ['tab-mail', unreadMail]]) {
+      const b = $(id).querySelector('.rbadge');
+      if (String(n) !== b.textContent || b.classList.contains('hidden') !== !n) { b.textContent = n || ''; show(b, n > 0); }
+    }
   },
 
   item(t, info, unread, online) {
     const active = this.target && this.key(this.target) === this.key(t);
-    return el('div', { class: 'item' + (active ? ' active' : ''), onclick: () => this.openTarget(t) },
-      el('div', { class: 'avatar' + (t.group ? ' group' : '') }, t.group ? '👥' : initial(t.name), online == null ? null : el('span', { class: 'dot' + (online ? ' on' : '') })),
-      el('div', { class: 'who' }, el('div', { class: 'name' }, t.name), el('div', { class: 'info' }, info)),
+    return el('div', { class: 'item' + (active ? ' active' : '') + (unread ? ' unread' : ''), onclick: () => this.openTarget(t) },
+      avatar(t.name, t.group, online),
+      el('div', { class: 'who' }, el('div', { class: 'name' }, t.name), el('div', { class: 'info' + (online ? ' on' : '') }, info)),
       unread ? el('span', { class: 'badge' }, unread) : null);
   },
 
@@ -465,7 +500,9 @@ const main = {
     if (!t) { this.renderLists(); return; }
     $('chat-title').textContent = t.name;
     const g = t.group ? this.groups.find(r => r[0] === t.id) : null, p = t.group ? null : this.people.find(r => r[0] === t.id);
-    $('chat-sub').textContent = g ? g[3] + ' members' : p ? p[2] + (p[6] === '1' ? ' · online' : '') : '';
+    $('chat-sub').textContent = g ? g[3] + ' members' : p ? (p[6] === '1' ? 'online · ' : p[5] ? 'last seen ' + p[5] + ' · ' : '') + p[2] : '';
+    $('chat-sub').classList.toggle('on', !!(p && p[6] === '1'));
+    $('chat-avatar').replaceWith(Object.assign(avatar(t.name, t.group, null), { id: 'chat-avatar' }));
     show($('members'), t.group);
     this.renderLists();
     this.renderHistory();
@@ -482,20 +519,30 @@ const main = {
     this.lastSignature = signature;
     const box = $('messages');
     const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-    box.replaceChildren(...(rows.length ? rows.map(r => this.message(r, t)) : [el('div', { class: 'empty muted' }, 'No messages yet. Say hello!')]));
-    if (atBottom || !box.dataset.opened || box.dataset.opened !== this.key(t)) { box.scrollTop = box.scrollHeight; box.dataset.opened = this.key(t); }
+    const opened = box.dataset.opened === this.key(t), seen = opened ? (this.seenIds || new Set()) : null;
+    let previous = null;
+    const nodes = rows.map(r => {
+      const n = this.message(r, t, r[1] !== previous, seen && !seen.has(r[0]));
+      previous = r[1];
+      return n;
+    });
+    this.seenIds = new Set(rows.map(r => r[0]));
+    box.replaceChildren(el('div', { class: 'notice' }, icon('i-lock'), rows.length ? 'Messages stay on your campus server, on your own network.' : 'No messages yet. Say hello to start the conversation.'), ...nodes);
+    if (atBottom || !opened) { box.scrollTop = box.scrollHeight; box.dataset.opened = this.key(t); }
     this.ackVisible();
   },
 
-  message(r, t) {
+  message(r, t, tail, fresh) {
     const mine = Number(r[1]) === app.me.id;
     const image = this.images.get(Number(r[0]));
-    const status = mine ? { sent: '✓', delivered: '✓✓', read: '✓✓ read' }[r[7]] || '' : '';
-    return el('div', { class: 'msg' + (mine ? ' mine' : '') },
-      t.group && !mine ? el('div', { class: 'from' }, r[2]) : null,
+    const tick = mine ? icon(r[7] === 'sent' ? 'i-check' : 'i-checks', r[7] === 'read' ? 'read' : '') : null;
+    if (tick) tick.append(Object.assign(document.createElementNS('http://www.w3.org/2000/svg', 'title'), { textContent: r[7] }));
+    const colours = ['#dc2626', '#059669', '#0284c7', '#d97706', '#7c3aed', '#db2777'];
+    return el('div', { class: 'msg' + (mine ? ' mine' : '') + (tail ? ' tail' : '') + (fresh ? ' new' : '') },
+      t.group && !mine && tail ? el('div', { class: 'from', style: 'color:' + colours[Number(tone(r[2]).slice(1))] }, r[2]) : null,
       r[4] ? (image ? el('img', { src: image, alt: r[4], onclick: () => this.viewImage(image, r[4]), onload: () => { const b = $('messages'); if (b.scrollHeight - b.scrollTop - b.clientHeight < 400) b.scrollTop = b.scrollHeight; } }) : el('div', { class: 'muted small' }, '[Photo] ' + r[4])) : null,
       r[3] ? r[3] : null,
-      el('div', { class: 'meta' }, r[6] + (status ? '  ' + status : '')));
+      el('span', { class: 'meta', title: r[6] }, r[6].replace(/^\d{2} \w{3} /, ''), tick));
   },
 
   viewImage(src, name) {
@@ -576,7 +623,7 @@ const main = {
   renderMailList() {
     const rows = this.mailBox === 'SENT' ? this.sent : this.inbox;
     $('mail-list').replaceChildren(...(rows.length ? rows.map(m => el('div', { class: 'item', onclick: () => this.openMail(m[0]) },
-      el('div', { class: 'avatar' }, initial(m[1])),
+      avatar(m[1], false, null),
       el('div', { class: 'who' }, el('div', { class: 'name', style: this.mailBox === 'INBOX' && m[4] === '0' ? '' : 'font-weight:500' }, m[2] || '(no subject)'),
         el('div', { class: 'info' }, (this.mailBox === 'SENT' ? 'To ' : '') + m[1] + ' · ' + m[3])),
       this.mailBox === 'INBOX' && m[4] === '0' ? el('span', { class: 'badge' }, 'new') : null))

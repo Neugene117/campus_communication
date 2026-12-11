@@ -9,6 +9,8 @@ import java.nio.charset.StandardCharsets;
 final class DiscoveryResponder {
     private final int discoveryPort, tcpPort;
     private final DeviceRegistry devices;
+    /** The web names (sign-in name first), sent with every answer so client computers can set them up. */
+    volatile String names = "";
 
     DiscoveryResponder(int discoveryPort, int tcpPort, DeviceRegistry devices) {
         this.discoveryPort = discoveryPort;
@@ -39,7 +41,7 @@ final class DiscoveryResponder {
                 devices.noteApp(peer);
                 String status = devices.status(peer);
                 if (status.equals(DeviceRegistry.UNKNOWN)) status = DeviceRegistry.PENDING;
-                byte[] answer = (Discovery.ANSWER + "|" + tcpPort + "|" + serverName + "|" + status).getBytes(StandardCharsets.UTF_8);
+                byte[] answer = (Discovery.ANSWER + "|" + tcpPort + "|" + serverName + "|" + status + "|" + names).getBytes(StandardCharsets.UTF_8);
                 socket.send(new DatagramPacket(answer, answer.length, from, packet.getPort()));
             } catch (IOException e) {
                 if (!socket.isClosed()) System.err.println("Discovery: " + e.getMessage());

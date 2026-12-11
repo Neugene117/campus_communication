@@ -12,6 +12,8 @@ final class AppDownloadServer {
     static volatile String webApp = "";
     /** Plain-HTTP port of the browser version (0 = none); the page links to it with the address the visitor used. */
     static volatile int webHttpPort;
+    /** The web names, sign-in name first (set by ChatServer). */
+    volatile List<String> names = List.of();
     static final String SETUP = "CampusConnect-Setup.exe";
 
     record Reply(int code, String type, String disposition, byte[] body, Path file) {
@@ -92,28 +94,69 @@ final class AppDownloadServer {
                 return new Reply(200, "application/json", null, ("{\"status\":\"" + state + "\",\"ip\":\"" + ip + "\"}").getBytes(StandardCharsets.UTF_8), null);
             }
             case "/" + SETUP, "/CampusConnect.jar" -> {
-                if (blocked) return Reply.html(403, page("bad", ip, false, browserLink));
+                if (blocked) return Reply.html(403, page("bad", ip, false, browserLink, names));
                 if (!allowed) devices.noteApp(peer);
                 if (path.equals("/CampusConnect.jar")) {
                     byte[] jar = ClientPackage.jar(localIp, tcpPort);
                     return new Reply(200, "application/java-archive", "attachment; filename=\"CampusConnect.jar\"", jar, null);
                 }
                 Path setup = setupFile();
-                if (setup == null) return Reply.html(404, page("missing", ip, true, browserLink));
+                if (setup == null) return Reply.html(404, page("missing", ip, true, browserLink, names));
                 return new Reply(200, "application/vnd.microsoft.portable-executable", "attachment; filename=\"" + SETUP + "\"", null, setup);
             }
+            case "/" + NAMES_FILE -> {
+                List<String> n = names;
+                if (blocked) return Reply.html(403, page("bad", ip, false, browserLink, n));
+                if (n.isEmpty() || !campus.net.NetworkInfo.isIPv4(localIp)) return new Reply(404, null, null, null, null);
+                return new Reply(200, "application/octet-stream", "attachment; filename=\"" + NAMES_FILE + "\"", namesScript(localIp, n), null);
+            }
             case "/" -> {
-                if (blocked) return Reply.html(403, page("bad", ip, false, browserLink));
+                if (blocked) return Reply.html(403, page("bad", ip, false, browserLink, names));
                 if (!allowed) {
                     devices.noteApp(peer);
-                    return Reply.html(200, page("wait", ip, true, browserLink));
+                    return Reply.html(200, page("wait", ip, true, browserLink, names));
                 }
-                return Reply.html(200, page("ok", ip, true, browserLink));
+                return Reply.html(200, page("ok", ip, true, browserLink, names));
             }
             default -> {
                 return new Reply(404, null, null, null, null);
             }
         }
+    }
+
+    static final String NAMES_FILE = "campus-names.cmd";
+
+    /**
+     * A small Windows script for computers that use only the browser: it asks Windows for permission and writes the
+     * web names into the hosts file, so that http://ines.ne and http://eugene.ne open this server.
+     */
+    static byte[] namesScript(String serverIp, List<String> names) {
+        String b64 = campus.net.HostNames.encoded(campus.net.HostNames.script(serverIp, names));
+        String first = "http://" + names.get(0) + "/";
+        String script = String.join("\r\n",
+                "@echo off",
+                "rem Campus Connect: lets this computer open " + String.join(" and ", names) + " (server " + serverIp + ").",
+                "net session >nul 2>&1",
+                "if errorlevel 1 (",
+                "  echo Windows will ask for permission to save the Campus Connect names on this computer...",
+                "  powershell -NoProfile -Command \"Start-Process -FilePath '%~f0' -Verb RunAs\"",
+                "  exit /b",
+                ")",
+                "powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand " + b64,
+                "if errorlevel 1 (",
+                "  echo.",
+                "  echo The names could not be saved. Ask the Campus Connect administrator for help.",
+                "  pause",
+                "  exit /b 1",
+                ")",
+                "echo.",
+                "echo Done. This computer now opens:",
+                "for %%n in (" + String.join(" ", names) + ") do echo    http://%%n/",
+                "echo.",
+                "start \"\" " + first,
+                "timeout /t 8",
+                "");
+        return script.getBytes(StandardCharsets.US_ASCII);
     }
 
     static Path setupFile() {
@@ -131,7 +174,7 @@ final class AppDownloadServer {
         return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
     }
 
-    private static String page(String state, String ip, boolean allowed, String browserLink) throws IOException {
+    private static String page(String state, String ip, boolean allowed, String browserLink, List<String> names) throws IOException {
         Path setup = setupFile();
         String size = setup == null ? "" : " (" + Math.max(1, Math.round(Files.size(setup) / 1048576.0)) + " MB)";
         String box, action, steps;
@@ -168,11 +211,15 @@ final class AppDownloadServer {
         }
         String browser = browserLink == null || browserLink.isEmpty() || state.equals("bad") ? "" : "<div class=\"divider\"><span>Prefer the browser?</span></div>"
                 + "<a class=\"btn outline\" href=\"" + esc(browserLink) + "\">" + icon("globe") + "Open Campus Connect in this browser</a>";
+        String byName = names.isEmpty() || state.equals("bad") ? "" : "<div class=\"divider\"><span>Open Campus Connect by name</span></div>"
+                + "<p class=\"alt\">If <b>" + String.join("</b> or <b>", names) + "</b> shows <i>This site can't be reached</i> on this computer, run this small file once and click <b>Yes</b> when Windows asks. "
+                + "The desktop app does this for you.</p>"
+                + "<a class=\"btn outline names\" href=\"/" + NAMES_FILE + "\" download>" + icon("globe") + "Set up " + esc(String.join(" and ", names)) + " on this computer</a>";
         String poll = state.equals("ok") || state.equals("missing") ? "" : "<script>(function(){var s='" + (state.equals("bad") ? "BLOCKED" : "PENDING") + "';"
                 + "setInterval(function(){fetch('/status',{cache:'no-store'}).then(function(r){return r.json();}).then(function(d){if(d.status!==s)location.reload();}).catch(function(){});},"
                 + (state.equals("bad") ? "10000" : "3000") + ");})();</script>";
         return TEMPLATE.replace("{{BOX}}", box).replace("{{ACTION}}", action).replace("{{STEPS}}", steps)
-                .replace("{{BROWSER}}", browser).replace("{{POLL}}", poll)
+                .replace("{{BROWSER}}", browser).replace("{{NAMES}}", byName).replace("{{POLL}}", poll)
                 .replace("{{TITLE}}", state.equals("bad") ? "Access blocked" : "Download Campus Connect");
     }
 
@@ -263,6 +310,7 @@ final class AppDownloadServer {
             .steps.muted li::before{background:#f3f4f6;color:#6b7280}
             .steps b{color:#111827}
             .alt{font-size:12.5px;color:#6b7280;margin:0}
+            .btn.names{margin-top:10px}
             a{color:#dc2626}
             .divider{display:flex;align-items:center;gap:12px;margin:20px 0 12px;color:#6b7280;font-size:12px}
             .divider::before,.divider::after{content:"";flex:1;height:1px;background:#e5e7eb}
@@ -292,6 +340,7 @@ final class AppDownloadServer {
             {{ACTION}}
             {{STEPS}}
             {{BROWSER}}
+            {{NAMES}}
             <div class="foot">{{I_SHIELD}}Private campus network · No internet required</div>
             </div>
             </section>

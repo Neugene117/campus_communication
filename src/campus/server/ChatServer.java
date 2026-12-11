@@ -29,6 +29,7 @@ public class ChatServer {
     private int port;
     private volatile int webPort,webHttpPort;
     private AppDownloadServer downloadApp;
+    private DiscoveryResponder discovery;
     public void start()throws Exception {start(()->{});}
     public void start(Runnable ready)throws Exception {
         Properties p=Settings.load("server");
@@ -51,7 +52,8 @@ public class ChatServer {
             System.out.println("Campus Connect server listening on "+bind+":"+port);
             for(String ip:NetworkInfo.addresses())System.out.println("  Server address for client computers: "+ip+":"+port);
             try {
-                new DiscoveryResponder(discoveryPort,port,devices).start();
+                discovery=new DiscoveryResponder(discoveryPort,port,devices);
+                discovery.start();
                 System.out.println("  Automatic discovery: UDP "+discoveryPort);
             }
             catch(IOException e) {
@@ -129,6 +131,14 @@ public class ChatServer {
             web.start(https,Settings.number(p,"web.port.fallback",5443),Settings.number(p,"web.http.port",80),Settings.number(p,"web.http.port.fallback",8080),certNames);
             webHttpPort=web.httpPort();
             AppDownloadServer.webHttpPort=webHttpPort;
+            List<String> webNames=new ArrayList<>();
+            for(String n:new String[]{login,download})if(!n.isEmpty()&&!webNames.contains(n))webNames.add(n);
+            if(discovery!=null)discovery.names=String.join(",",webNames);
+            downloadApp.names=webNames;
+            System.setProperty("campus.webNames",String.join(",",webNames));
+            // The names on this computer itself: written directly when the server runs as administrator,
+            // otherwise the sign-in window offers to set them up (Windows asks for permission once).
+            boolean here=!webNames.isEmpty()&&campus.net.HostNames.write("127.0.0.1",webNames);
             webAddress=web.address(named&&!name.isEmpty()?name:NetworkInfo.hostName());
             loginAddress=login.isEmpty()?"":web.address(login);
             downloadAddress=download.isEmpty()?"":web.address(download);
@@ -138,8 +148,9 @@ public class ChatServer {
             if(!login.isEmpty())System.out.println("  Sign-in page by name: "+loginAddress);
             if(!download.isEmpty())System.out.println("  Desktop app download by name: "+downloadAddress
                     +(AppDownloadServer.setupFile()==null?"   [installer not built yet: run build-client-package.ps1]":""));
-            if(dns)System.out.println("  DNS server for these names: UDP "+dnsPort+". Client computers must use this computer as DNS server:"
-                    +" set it in the router's DHCP settings (see README, section 5).");
+            if(!webNames.isEmpty())System.out.println(here?"  This computer opens "+String.join(" and ",webNames)+" (hosts file).":"  This computer does not know "+String.join(" and ",webNames)+" yet: the sign-in window offers to set them up.");
+            System.out.println("  Client computers: the desktop app offers to set up these names; browser-only computers use campus-names.cmd from the download page.");
+            if(dns)System.out.println("  DNS server for these names: UDP "+dnsPort+" (only for computers that use this computer as DNS server, e.g. set in the router's DHCP settings: see README, section 5).");
             if(webHttpPort>0&&webHttpPort!=80&&(!login.isEmpty()||!download.isEmpty()))
                 System.err.println("  Note: port 80 is in use by another program, so the names need the port: "+loginAddress+" and "+downloadAddress);
         }

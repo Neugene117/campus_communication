@@ -12,7 +12,8 @@ public final class Discovery {
     private Discovery() {
     }
 
-    public record Server(String host, int port, String name, String status) {
+    /** {@code names}: the server's web names, sign-in name first, e.g. [ines.ne, eugene.ne]; empty from older servers. */
+    public record Server(String host, int port, String name, String status, List<String> names) {
     }
 
     public static Server find(String knownHost, int discoveryPort, int timeoutMs) {
@@ -86,7 +87,10 @@ public final class Discovery {
             if (parts.length >= 4 && parts[0].equals(ANSWER)) {
                 try {
                     int port = Integer.parseInt(parts[1]);
-                    if (port > 0 && port < 65536) return new Server(packet.getAddress().getHostAddress(), port, parts[2], parts[3]);
+                    if (port > 0 && port < 65536) {
+                        List<String> names = parts.length > 4 ? HostNames.clean(Arrays.asList(parts[4].split(","))) : List.of();
+                        return new Server(packet.getAddress().getHostAddress(), port, parts[2], parts[3], names);
+                    }
                 } catch (NumberFormatException ignored) {
                 }
             }

@@ -194,7 +194,7 @@ final class WebGateway {
         String path = r.path(), host = hostOf(r);
         boolean downloadHost = !downloadName.isEmpty() && host.equals(downloadName);
         String page = path.equals("/") && downloadHost || path.equals("/download") || path.equals("/install") || path.equals("/setup") ? "/"
-                : path.equals("/status") || path.equals("/" + AppDownloadServer.SETUP) || path.equals("/CampusConnect.jar") ? path : null;
+                : path.equals("/status") || path.equals("/" + AppDownloadServer.NAMES_FILE) || path.equals("/" + AppDownloadServer.SETUP) || path.equals("/CampusConnect.jar") ? path : null;
         if (page == null) return false;
         if (d == null) {
             if (downloadPort <= 0 || !page.equals("/")) return false;

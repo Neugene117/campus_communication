@@ -203,8 +203,9 @@ public class LoginFrame extends JFrame {
         form.add(left(foot));
         return form;
     }
+    private Column createPage;
     private JPanel createPage() {
-        JPanel form=new Column(460);
+        Column form=createPage=new Column(460);
         JButton back=Theme.button("Back to sign in","arrowLeft",Theme.Style.GHOST);
         back.setBorder(new EmptyBorder(6,8,6,10));
         back.addActionListener(e->showSignIn());
@@ -248,12 +249,14 @@ public class LoginFrame extends JFrame {
         registerProblem.setVisible(false);
         if(newUser.getText().isBlank())newUser.setText(username.getText().trim());
         pages.show(pageHolder,"create");
+        if(createPage!=null)createPage.replay();
         pageHolder.revalidate();
         getRootPane().setDefaultButton(register);
         SwingUtilities.invokeLater(firstName::requestFocusInWindow);
     }
     private void showSignIn() {
         pages.show(pageHolder,"signin");
+        if(signIn instanceof Column c)c.replay();
         pageHolder.revalidate();
         getRootPane().setDefaultButton(sign);
         SwingUtilities.invokeLater(username::requestFocusInWindow);
@@ -346,6 +349,7 @@ public class LoginFrame extends JFrame {
         ServerLocator.State before=shown;
         shown=r.state();
         ClientAgent.report(r.state());
+        if(r.state()==ServerLocator.State.ONLINE||r.state()==ServerLocator.State.PENDING)NameSetup.offer(this,host,serverComputer,discoveryPort);
         switch(r.state()) {
             case ONLINE -> {
                 boolean approvedNow=before==ServerLocator.State.PENDING||before==ServerLocator.State.BLOCKED;
@@ -379,10 +383,31 @@ public class LoginFrame extends JFrame {
     }
     private void networkInfo() {
         java.util.List<String> mine=NetworkInfo.addresses();
-        String server=shown==ServerLocator.State.OFFLINE||shown==null?"Not found yet: searching the campus network…":host+"  ·  port "+port;
-        Dialogs.info(this,"Network settings","This computer finds the Campus Connect server automatically on the private campus network. No internet connection is needed.\n\n"
-                +"Server: "+server+"\n"
-                +"This computer: "+NetworkInfo.hostName()+(mine.isEmpty()?"":"  ("+String.join(", ",mine)+")"));
+        boolean found=!(shown==ServerLocator.State.OFFLINE||shown==null);
+        String server=found?host+"  ·  port "+port:"Not found yet: searching the campus network…";
+        String h=host;
+        settings.setEnabled(false);
+        new SwingWorker<NameSetup.State,Void>() {
+            protected NameSetup.State doInBackground() {
+                return found?NameSetup.state(h,false,discoveryPort):new NameSetup.State("",java.util.List.of(),true);
+            }
+            protected void done() {
+                settings.setEnabled(true);
+                NameSetup.State names;
+                try {
+                    names=get();
+                }
+                catch(Exception e) {
+                    names=new NameSetup.State("",java.util.List.of(),true);
+                }
+                String text="This computer finds the Campus Connect server automatically on the private campus network. No internet connection is needed.\n\n"
+                        +"Server: "+server+"\n"
+                        +"This computer: "+NetworkInfo.hostName()+(mine.isEmpty()?"":"  ("+String.join(", ",mine)+")")
+                        +(names.names().isEmpty()?"":"\n\n"+NameSetup.describe(names));
+                if(names.ready()||names.names().isEmpty())Dialogs.info(LoginFrame.this,"Network settings",text);
+                else if(Dialogs.options(LoginFrame.this,"Network settings",text,Dialogs.Kind.INFO,"Close","Set up web names")==1)NameSetup.ask(LoginFrame.this,names,true);
+            }
+        }.execute();
     }
     private void serverSettings() {
         java.util.List<String> mine=NetworkInfo.addresses();
@@ -569,13 +594,44 @@ public class LoginFrame extends JFrame {
         @Override public Dimension getMinimumSize() { return new Dimension(0,gap()); }
         @Override public Dimension getMaximumSize() { return new Dimension(Short.MAX_VALUE,gap()); }
     }
-    /** A vertical column of fixed preferred width, centred by its GridBag parent. */
+    /** A vertical column of fixed preferred width, centred by its GridBag parent. Its rows glide in one after another. */
     private static final class Column extends JPanel {
+        private static final int STEP=45,LENGTH=650;
         private final int width;
+        private long shownAt;
         Column(int width) {
             this.width=width;
             setOpaque(false);
             setLayout(new BoxLayout(this,BoxLayout.Y_AXIS));
+        }
+        /** Plays the entrance again, e.g. when this page is shown. */
+        void replay() {
+            shownAt=0;
+            repaint();
+        }
+        @Override protected void paintChildren(Graphics g) {
+            long now=Motion.now();
+            int rows=0;
+            for(Component c:getComponents())if(c.isVisible()&&!(c instanceof Gap)&&!(c instanceof Box.Filler))rows++;
+            if(shownAt==0) {
+                shownAt=now;
+                Motion.play(this,STEP*rows+LENGTH+60);
+            }
+            if(now-shownAt>STEP*rows+LENGTH) {
+                super.paintChildren(g);
+                return;
+            }
+            int i=0;
+            for(Component c:getComponents()) {
+                if(!c.isVisible())continue;
+                if(c instanceof Gap||c instanceof Box.Filler)continue;
+                float p=Motion.outCubic(Motion.progress(shownAt,now,i++*STEP,LENGTH));
+                if(p<=0)continue;
+                Graphics2D cg=(Graphics2D)g.create(c.getX()+Math.round((1-p)*-14),c.getY()+Math.round((1-p)*26),c.getWidth(),c.getHeight());
+                Motion.fade(cg,p);
+                c.paint(cg);
+                cg.dispose();
+            }
         }
         @Override public Dimension getPreferredSize() {
             return new Dimension(width,super.getPreferredSize().height);
@@ -598,15 +654,22 @@ public class LoginFrame extends JFrame {
     }
     /** The short red bar under the heading. */
     private static final class Underline extends JComponent {
+        private long start;
         Underline() {
             setPreferredSize(new Dimension(72,5));
             setMaximumSize(new Dimension(72,5));
         }
         @Override protected void paintComponent(Graphics raw) {
+            long now=Motion.now();
+            if(start==0) {
+                start=now;
+                Motion.play(this,1500);
+            }
+            float p=Motion.outQuint(Motion.progress(start,now,350,1000));
             Graphics2D g=(Graphics2D)raw.create();
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING,RenderingHints.VALUE_ANTIALIAS_ON);
             g.setColor(new Color(226,18,24));
-            g.fillRoundRect(0,0,72,5,5,5);
+            g.fillRoundRect(0,0,Math.max(5,Math.round(72*p)),5,5,5);
             g.dispose();
         }
     }
@@ -642,6 +705,7 @@ public class LoginFrame extends JFrame {
     /** Rounded grey input with a leading icon and an optional trailing button. */
     private static final class InputBox extends JPanel {
         private final JTextField field;
+        private final Motion.Tween focus=new Motion.Tween(this,260,0);
         InputBox(String icon,JTextField field,JComponent trailing) {
             super(new BorderLayout(12,0));
             this.field=field;
@@ -659,8 +723,8 @@ public class LoginFrame extends JFrame {
             if(trailing!=null)add(trailing,BorderLayout.EAST);
             setPreferredSize(new Dimension(300,48));
             field.addFocusListener(new FocusAdapter() {
-                public void focusGained(FocusEvent e) { repaint(); }
-                public void focusLost(FocusEvent e) { repaint(); }
+                public void focusGained(FocusEvent e) { focus.to(1); }
+                public void focusLost(FocusEvent e) { focus.to(0); }
             });
             addMouseListener(new MouseAdapter() {
                 public void mousePressed(MouseEvent e) { field.requestFocusInWindow(); }
@@ -671,11 +735,16 @@ public class LoginFrame extends JFrame {
             Graphics2D g=(Graphics2D)raw.create();
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING,RenderingHints.VALUE_ANTIALIAS_ON);
             int w=getWidth(),h=getHeight();
-            boolean focus=field.hasFocus();
-            g.setColor(focus?Theme.WHITE:FIELD_BG);
+            float f=focus.value();
+            g.setColor(Motion.mix(FIELD_BG,Theme.WHITE,f));
             g.fill(new RoundRectangle2D.Float(.5f,.5f,w-1f,h-1f,14,14));
-            g.setColor(focus?new Color(239,68,68):FIELD_LINE);
-            g.setStroke(new BasicStroke(focus?1.6f:1.1f));
+            if(f>0.01) {
+                g.setColor(new Color(239,68,68,Math.round(40*f)));
+                g.setStroke(new BasicStroke(4f));
+                g.draw(new RoundRectangle2D.Float(2.5f,2.5f,w-5f,h-5f,11,11));
+            }
+            g.setColor(Motion.mix(FIELD_LINE,new Color(239,68,68),f));
+            g.setStroke(new BasicStroke(1.1f+0.5f*f));
             g.draw(new RoundRectangle2D.Float(.8f,.8f,w-1.6f,h-1.6f,14,14));
             g.dispose();
         }
@@ -726,8 +795,31 @@ public class LoginFrame extends JFrame {
             g.fillRoundRect(0,0,w,h,14,14);
             g.setColor(new Color(255,255,255,40));
             g.drawRoundRect(0,0,w-1,h-1,14,14);
+            float sweep=(float)(((System.nanoTime()-born)/1e6%SHINE_EVERY)/SHINE_LENGTH);
+            if(isEnabled()&&sweep<1) {
+                Graphics2D shine=(Graphics2D)g.create();
+                shine.clip(new java.awt.geom.RoundRectangle2D.Float(0,0,w,h,14,14));
+                float x=-w*0.35f+sweep*w*1.7f;
+                shine.setPaint(new LinearGradientPaint(x,0,x+w*0.3f,h*0.6f,new float[] {0f,.5f,1f},
+                        new Color[] {new Color(255,255,255,0),new Color(255,255,255,70),new Color(255,255,255,0)}));
+                shine.fillRect(0,0,w,h);
+                shine.dispose();
+            }
             g.dispose();
             super.paintComponent(raw);
+        }
+        private static final double SHINE_EVERY=4200,SHINE_LENGTH=1100;
+        private final long born=System.nanoTime()-(long)(1600*1e6);
+        private final Timer shineTimer=new Timer(30,e-> {
+            if(isShowing()&&((System.nanoTime()-born)/1e6%SHINE_EVERY)<SHINE_LENGTH+60)repaint();
+        });
+        @Override public void addNotify() {
+            super.addNotify();
+            shineTimer.start();
+        }
+        @Override public void removeNotify() {
+            shineTimer.stop();
+            super.removeNotify();
         }
         private static Color scale(Color c,float f) {
             return new Color((int)(c.getRed()*f),(int)(c.getGreen()*f),(int)(c.getBlue()*f));
@@ -765,17 +857,43 @@ public class LoginFrame extends JFrame {
         }
     }
 
-    /** Paints the whole window: light form side, red hero side and the red wave along the bottom. */
+    /**
+     * Paints the whole window: light form side, red hero side and the red wave along the bottom. The still parts are
+     * kept in an image; the moving parts (network, sun, birds, wave) are painted over it about 30 times a second.
+     */
     private static final class Backdrop extends JPanel {
         private final JComponent form;
         private final java.util.function.IntConsumer onResize;
+        private final long born=System.nanoTime();
+        private final Timer frames;
         private BufferedImage cache;
+        private Color bubble;
         Backdrop(JComponent form,java.util.function.IntConsumer onResize) {
             super(null);
             this.form=form;
             this.onResize=onResize;
             setOpaque(true);
             add(form);
+            frames=new Timer(33,e->tick());
+            frames.setCoalesce(true);
+        }
+        @Override public void addNotify() {
+            super.addNotify();
+            frames.start();
+        }
+        @Override public void removeNotify() {
+            frames.stop();
+            super.removeNotify();
+        }
+        private void tick() {
+            Window w=SwingUtilities.getWindowAncestor(this);
+            if(!isShowing()||w instanceof Frame f&&(f.getExtendedState()&Frame.ICONIFIED)!=0)return;
+            int split=split(getWidth()),wave=LoginArt.waveHeight(getHeight());
+            repaint(split,0,getWidth()-split,getHeight());
+            repaint(0,getHeight()-wave,split,wave);
+        }
+        private double seconds() {
+            return (System.nanoTime()-born)/1e9;
         }
         @Override public void doLayout() {
             onResize.accept(getHeight());
@@ -791,14 +909,29 @@ public class LoginFrame extends JFrame {
                 cache=new BufferedImage(iw,ih,BufferedImage.TYPE_INT_RGB);
                 Graphics2D c=cache.createGraphics();
                 c.scale(sc,sc);
-                paintAll(c,w,h);
+                paintStill(c,w,h);
                 c.dispose();
             }
-            g.scale(1/sc,1/sc);
-            g.drawImage(cache,0,0,null);
+            Graphics2D still=(Graphics2D)g.create();
+            still.scale(1/sc,1/sc);
+            still.drawImage(cache,0,0,null);
+            still.dispose();
+            double t=seconds();
+            int split=split(w);
+            Graphics2D hero=(Graphics2D)g.create();
+            hero.translate(split,0);
+            hero.clipRect(0,0,w-split,h);
+            BufferedImage s=Hero.scene();
+            if(s!=null) {
+                if(bubble==null)bubble=LoginArt.bubbleColor(s);
+                LoginArt.network(hero,LoginArt.photoBounds(w-split,h,s.getWidth(),s.getHeight()),bubble,t);
+            }
+            LoginArt.sunAndBirds(hero,w-split,h,t);
+            hero.dispose();
+            LoginArt.wave(g,w,h,split,t);
             g.dispose();
         }
-        private static void paintAll(Graphics2D g,int w,int h) {
+        private static void paintStill(Graphics2D g,int w,int h) {
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING,RenderingHints.VALUE_ANTIALIAS_ON);
             g.setRenderingHint(RenderingHints.KEY_RENDERING,RenderingHints.VALUE_RENDER_QUALITY);
             g.setRenderingHint(RenderingHints.KEY_INTERPOLATION,RenderingHints.VALUE_INTERPOLATION_BICUBIC);
@@ -810,43 +943,10 @@ public class LoginFrame extends JFrame {
             hero.clipRect(0,0,w-split,h);
             Hero.paint(hero,w-split,h);
             hero.dispose();
-            paintWave(g,w,h,split);
-        }
-        private static void paintWave(Graphics2D g,int w,int h,int split) {
-            double s=Math.min(1.25,Math.max(0.8,h/760.0));
-            Path2D back=new Path2D.Double();
-            back.moveTo(0,h-88*s);
-            back.curveTo(w*0.13,h-58*s,w*0.24,h-26*s,w*0.36,h-22*s);
-            back.curveTo(w*0.42,h-20*s,w*0.46,h-30*s,split,h-40*s);
-            back.lineTo(split,h);
-            back.lineTo(0,h);
-            back.closePath();
-            g.setColor(new Color(239,68,68,55));
-            g.fill(back);
-            Path2D top=new Path2D.Double();
-            top.moveTo(0,h-70*s);
-            top.curveTo(w*0.12,h-40*s,w*0.24,h-10*s,w*0.36,h-8*s);
-            top.curveTo(w*0.45,h-6*s,w*0.52,h-34*s,w*0.62,h-58*s);
-            top.curveTo(w*0.74,h-86*s,w*0.88,h-104*s,w+2,h-150*s);
-            Path2D fill=new Path2D.Double(top);
-            fill.lineTo(w+2,h+2);
-            fill.lineTo(0,h+2);
-            fill.closePath();
-            g.setPaint(new LinearGradientPaint(0,0,w,0,new float[] {0f,.45f,1f},
-                    new Color[] {new Color(214,12,20),new Color(236,26,32),new Color(205,8,16)}));
-            g.fill(fill);
-            Graphics2D shade=(Graphics2D)g.create();
-            shade.clip(fill);
-            shade.setPaint(new GradientPaint(0,(float)(h-110*s),new Color(120,0,0,0),0,h,new Color(120,0,0,110)));
-            shade.fillRect(0,(int)(h-160*s),w,(int)(160*s)+2);
-            shade.dispose();
-            g.setStroke(new BasicStroke((float)(2.2*s),BasicStroke.CAP_ROUND,BasicStroke.JOIN_ROUND));
-            g.setColor(new Color(255,120,112,200));
-            g.draw(top);
         }
     }
 
-    /** The red illustration on the right: photo scene, Rwandan flag ribbon and sun. */
+    /** The still part of the red illustration on the right: photo scene and Rwandan flag ribbon. */
     private static final class Hero {
         private static BufferedImage scene,half;
         private static boolean loaded;
@@ -858,15 +958,13 @@ public class LoginFrame extends JFrame {
             g.fillRect(0,0,pw,ph);
             BufferedImage s=scene();
             if(s!=null) {
-                double k=Math.min(pw*1.12/s.getWidth(),ph*0.86/s.getHeight());
-                double dw=s.getWidth()*k,dh=s.getHeight()*k;
-                double x=pw/2.0-dw*0.5,y=ph*0.53-dh*0.444;
-                BufferedImage use=k<0.55&&half!=null?half:s;
-                g.drawImage(use,(int)Math.round(x),(int)Math.round(y),(int)Math.round(dw),(int)Math.round(dh),null);
+                Rectangle2D b=LoginArt.photoBounds(pw,ph,s.getWidth(),s.getHeight());
+                BufferedImage use=b.getWidth()/s.getWidth()<0.55&&half!=null?half:s;
+                g.drawImage(use,(int)Math.round(b.getX()),(int)Math.round(b.getY()),(int)Math.round(b.getWidth()),(int)Math.round(b.getHeight()),null);
             }
             paintFlag(g,pw,ph);
         }
-        private static BufferedImage scene() {
+        static BufferedImage scene() {
             if(!loaded) {
                 loaded=true;
                 Image raw=Theme.customImage("login-hero");
@@ -955,24 +1053,7 @@ public class LoginFrame extends JFrame {
             gloss.setColor(new Color(255,255,210,42));
             gloss.draw(AffineTransform.getTranslateInstance(0,fh*0.06).createTransformedShape(band(pw,pw*0.29,fh*0.50)));
             gloss.dispose();
-            double R=fh*0.21,cx=pw-Math.max(R*1.9,pw*0.105),cy=fh*0.27;
-            Path2D rays=new Path2D.Double();
-            for(int i=0;i<24;i++) {
-                double a=Math.toRadians(i*15),half=Math.toRadians(5.2),in=R*0.52;
-                rays.moveTo(cx+Math.cos(a-half)*in,cy+Math.sin(a-half)*in);
-                rays.lineTo(cx+Math.cos(a)*R,cy+Math.sin(a)*R);
-                rays.lineTo(cx+Math.cos(a+half)*in,cy+Math.sin(a+half)*in);
-                rays.closePath();
-            }
-            g.setColor(new Color(255,212,12));
-            g.fill(rays);
-            double ring=R*0.48;
-            g.setColor(new Color(0,104,196));
-            g.fill(new Ellipse2D.Double(cx-ring,cy-ring,ring*2,ring*2));
-            double disk=R*0.40;
-            g.setPaint(new RadialGradientPaint(new Point2D.Double(cx-disk*0.25,cy-disk*0.25),(float)(disk*1.3),
-                    new float[] {0f,1f},new Color[] {new Color(255,236,90),new Color(248,196,0)}));
-            g.fill(new Ellipse2D.Double(cx-disk,cy-disk,disk*2,disk*2));
+            // The sun and the birds circling it move: LoginArt paints them every frame.
             g.dispose();
         }
     }
